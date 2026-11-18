@@ -1,4 +1,4 @@
-# Trabajo práctico final — Aprendizaje de Máquina II (MLOps)
+# Trabajo práctico final — Operaciones de Aprendizaje de Máquina (MLOps)
 
 ## Operacionalización de un modelo de clasificación de denuncias del NYPD
 
