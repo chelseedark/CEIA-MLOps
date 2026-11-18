@@ -3,7 +3,7 @@
 ## Operacionalización de un modelo de clasificación de denuncias del NYPD
 
 **Facultad de Ingeniería, Universidad de Buenos Aires (FIUBA)**  
-**Especialización en Inteligencia Artificial — Aprendizaje de Máquina II**
+**Especialización en Inteligencia Artificial — Operaciones de Aprendizaje de Máquina**
 
 ### Integrantes
 
