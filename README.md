@@ -12,7 +12,7 @@
 - Federico Giordano Zacchigna
 - Julián Alejandro Fierens
 
-> **Estado del proyecto:** en preparación. Este README documenta la propuesta, el trabajo de origen y la arquitectura prevista. Los componentes de MLOps detallados más abajo todavía deben implementarse, integrarse y probarse.
+> **Estado del proyecto (22/11/2026):** entorno Docker, experimentos MLflow, modelo Random Forest recuperable, evaluación de test y almacenamiento de artefactos comprobados. Quedan pendientes las pruebas de funcionamiento del DAG de Airflow, el endpoint de predicción de FastAPI y la integración extremo a extremo. Las secciones que siguen distinguen los resultados del TP I de las mediciones realizadas en MLOps.
 
 ## 1. Resumen del proyecto
 
@@ -31,9 +31,10 @@ Se utiliza **NYPD Complaint Data Current (Year To Date)**, publicado por el New 
 - **Período analizado:** del 1 de enero al 30 de junio de 2026, según la fecha de reporte.
 - **Snapshot utilizado en el TP original:** `NYPD_Complaint_Data_Current_2026_Q2.csv`
 - **Dimensiones originales informadas:** 279.513 registros y 36 variables.
-- **Registros conservados tras la limpieza:** 279.495.
+- **Registros conservados en la ejecución documentada del TP I:** 279.495 (salida guardada en la notebook).
+- **Registros modelables observados en MLOps:** 279.503; partición estratificada 223.602 train / 55.901 test.
 
-La fuente *Current YTD* es dinámica. Por ese motivo, **el proyecto de MLOps deberá trabajar con un snapshot congelado y verificable**, no depender de la descarga de la versión actualizada del portal en cada ejecución. El archivo de datos del TP anterior se encuentra disponible en la carpeta de origen, comprimido como `NYPD_Complaint_Data_Current_2026_Q2.rar`. Se deberá extraer el CSV y verificar su contenido y su huella SHA-256 antes de ejecutar el pipeline.
+La fuente *Current YTD* es dinámica. Por ese motivo, **el proyecto de MLOps deberá trabajar con un snapshot congelado y verificable**, no depender de la descarga de la versión actualizada del portal en cada ejecución. La ejecución MLOps utiliza el CSV local `amq2-service-ml/datasets/NYPD_Complaint_Data_Current_2026_Q2.csv`, excluido de Git. Su huella SHA-256, comprobada en Windows mediante `Get-FileHash`, es `3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`. La salida guardada de la notebook original informa otra huella (`d3ea370e2866443e738b22dbfb4983f73b48f7ff288a3e665ed33c6c3900dd1b`), por lo que no se debe afirmar identidad de bytes entre ambas copias. La diferencia de ocho registros modelables todavía no está explicada mediante una comparación fila a fila; la notebook también contiene salidas de distintas etapas que deben verificarse al volver a ejecutarla. La trazabilidad de la copia MLOps está fijada, pero la equivalencia con el snapshot inicial sigue sin demostrarse.
 
 ### Variable objetivo
 
@@ -88,7 +89,34 @@ Principales decisiones metodológicas heredadas:
 
 Otras métricas del Random Forest original: ROC-AUC macro One-vs-Rest de **0,6812** e intervalo bootstrap del 95 % del F1 macro de **[0,4699; 0,4783]**.
 
-**Importante:** estos valores corresponden al trabajo anterior. No son resultados medidos aún en el nuevo entorno de contenedores. En el TP de MLOps deberán reproducirse los experimentos y registrar cualquier diferencia de datos, código, versiones o configuración.
+**Importante:** estos valores corresponden al trabajo anterior; los resultados MLOps se presentan a continuación. No constituyen una comparación controlada: el nuevo modelo fue ajustado con una muestra de entrenamiento de 25.000 observaciones, y no se ha demostrado que los dos archivos CSV sean idénticos.
+
+### Resultados verificados en el entorno MLOps
+
+El pipeline `NYPDFeatureTransformer` + `RandomForestClassifier` se entrenó dentro del contenedor MLflow sobre una muestra estratificada de 25.000 registros de train. Se compararon cuatro configuraciones mediante tres folds, usando F1 macro como criterio principal. Los mejores parámetros fueron `n_estimators=120`, `max_depth=18`, `min_samples_leaf=2` y `max_features='sqrt'`, con `class_weight='balanced_subsample'` y semilla 42. La búsqueda obtuvo F1 macro CV **0,451180** y balanced accuracy CV **0,477451**.
+
+La evaluación independiente del modelo persistido sobre los **55.901 registros de test reservado** registró:
+
+| Métrica | Resultado MLOps |
+|---|---:|
+| F1 macro | **0,460111** |
+| Balanced accuracy | **0,492034** |
+| Accuracy | **0,477487** |
+| F1 VIOLATION | 0,387449 |
+| F1 MISDEMEANOR | 0,548013 |
+| F1 FELONY | 0,444871 |
+
+La matriz de confusión y el reporte de clasificación se guardaron como artefactos JSON en MinIO. El modelo presenta limitaciones predictivas; en especial, la precisión de VIOLATION (0,296653) y el recall de FELONY (0,447588). Se mantuvo reservado el test durante la búsqueda, y las métricas de test no se utilizan para elegir una nueva configuración.
+
+Identificadores de trazabilidad:
+
+- Experimento: `NYPD-RandomForest-entrenamiento` (ID 2).
+- Run de entrenamiento ampliado: `996968d1706c42c29c8217cf9965d965`.
+- Logged Model: `m-ac43771116e3439ea0ad758bf04e64d5`, modelo `pipeline_random_forest`, etapas `prep` y `model`.
+- Run de evaluación test: `adea305df44a4d8e89cd6f18c32a5174`.
+- Artefactos: `classification_report_test.json` y `confusion_matrix_test.json`.
+
+El objeto es un **Logged Model** de MLflow 3; no se documentó su publicación como versión en el Model Registry.
 
 ## 4. Objetivos del trabajo de MLOps
 
@@ -105,7 +133,7 @@ El alcance previsto es:
 
 ## 5. Arquitectura propuesta
 
-La siguiente arquitectura es **objetivo de implementación**, no una descripción de servicios que ya se hayan ejecutado.
+La arquitectura siguiente describe el **flujo objetivo de integración**. Docker, MLflow, PostgreSQL y MinIO ya se verificaron; la ejecución controlada del DAG y las predicciones reales desde FastAPI siguen pendientes.
 
 ```mermaid
 flowchart TD
@@ -134,9 +162,9 @@ Se utilizará **Docker Compose** para coordinar los contenedores. La distribuci�
 
 La arquitectura podrá ajustarse durante la implementación para reutilizar el entorno de referencia de la cátedra.
 
-## 6. Organización propuesta del repositorio
+## 6. Organización del repositorio y componentes comprobados
 
-La siguiente estructura será creada progresivamente:
+La siguiente estructura representa la propuesta inicial; los archivos reales del componente MLflow se encuentran en `amq2-service-ml/mlflow_work/` y están documentados debajo:
 
 ```text
 .
@@ -159,7 +187,9 @@ La siguiente estructura será creada progresivamente:
 └── docs/                         # decisiones y evidencias
 ```
 
-**Pendiente:** convertir las celdas reutilizables de la notebook original en módulos Python importables, preservar el mismo preprocesamiento en entrenamiento e inferencia y definir la ubicación definitiva del snapshot.
+**Realizado:** se extrajeron `nypd_features.py`, `train_nypd.py` y `evaluate_nypd.py`, y el pipeline guardado conserva el transformador personalizado. Se incorporó `docker-compose.mlflow-work.yaml` como override opcional con montajes de solo lectura para scripts y CSV, validados tras recrear MLflow. La entrada de inferencia requiere las 15 variables preparadas, tal como precisa `mlflow_work/CONTRATO_INFERENCIA.md`.
+
+**Pendiente de integración:** montar el acceso correspondiente en el entorno real de Airflow, implementar la predicción desde FastAPI y verificar el recorrido completo.
 
 El dataset completo y los artefactos de entrenamiento no se incorporarán automáticamente a Git: primero se evaluarán su tamaño, su licencia, la trazabilidad y el mecanismo de almacenamiento más apropiado. Nunca deberán versionarse contraseñas ni archivos `.env` con credenciales.
 
@@ -171,26 +201,63 @@ El dataset completo y los artefactos de entrenamiento no se incorporarán autom�
 
 La API incluirá, como mínimo, endpoints de comprobación de estado y predicción. Sus contratos JSON y comandos de ejecución se documentarán **una vez implementados y probados**.
 
-## 8. Avance del proyecto
+## 8. Avance del proyecto y reproducibilidad
 
-- [x] Selección de problema y dataset provenientes de Aprendizaje de Máquina I.
-- [x] Identificación del modelo de referencia, métricas y variables principales.
-- [x] Definición inicial de la arquitectura con contenedores.
-- [ ] Extracción y verificación del snapshot del dataset.
-- [ ] Extracción del código de la notebook a módulos Python.
-- [ ] Primera ejecución reproducible del entrenamiento en contenedor.
-- [ ] Registro de experimentos y búsqueda de hiperparámetros en MLflow.
-- [ ] DAG de entrenamiento ejecutado correctamente en Airflow.
-- [ ] Registro y carga del modelo seleccionado.
-- [ ] API REST de predicción con validación de entradas.
-- [ ] Pruebas de integración y documentación de ejecución.
-- [ ] Comparación de métricas obtenidas frente al TP original.
+- [x] Dataset y características del problema provenientes del TP I identificados.
+- [x] CSV local congelado para la ejecución MLOps y huella SHA-256 comprobada.
+- [x] Código de limpieza, transformador y entrenamiento extraído a Python.
+- [x] Docker Compose iniciado, servicios verificados y montajes locales probados.
+- [x] Búsqueda de hiperparámetros registrada en MLflow, con cuatro candidatos y tres folds.
+- [x] Pipeline guardado, recuperado desde MLflow y usado en inferencia.
+- [x] Evaluación en test reservado registrada y reportes guardados en MinIO.
+- [x] Comprobación de persistencia tras recrear el contenedor y preflight sin entrenamiento.
+- [x] Contratos y guías para FastAPI y Airflow versionados.
+- [ ] Explicación verificada de la diferencia entre los snapshots/salidas del TP I y MLOps.
+- [ ] DAG de Airflow ejecutado correctamente (Federico).
+- [ ] API REST de predicción probada con entradas reales (Julián).
+- [ ] Prueba integral de entrenamiento orquestado e inferencia por API (equipo).
+
+### Procedimiento de reproducción local comprobado
+
+Desde `amq2-service-ml`, con Docker Desktop en funcionamiento y el CSV
+local en `datasets/`:
+
+```powershell
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all config --quiet
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all up -d mlflow
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec mlflow python -u /workspace/mlflow_work/preflight_airflow.py
+```
+
+El preflight comprueba scripts, dataset, dependencias esenciales y HTTP 200
+del servidor de tracking, **sin entrenar ni crear runs**. La copia local del
+CSV no se publica en GitHub; los montajes son de solo lectura.
+
+Un nuevo entrenamiento, si fuera necesario y con decisión explícita del
+equipo, se ejecutaría con:
+
+```powershell
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec -e NYPD_SAMPLE_SIZE=25000 -e NYPD_N_ITER=4 -e NYPD_CV_FOLDS=3 mlflow python -u /workspace/mlflow_work/train_nypd.py
+```
+
+Este último comando **crea una ejecución nueva** y no debe utilizarse como
+simple prueba de infraestructura. Para acceder desde otros contenedores,
+la URI interna de MLflow es `http://mlflow:5000`; para el navegador local,
+el entorno expone `http://localhost:5001`. Los resultados del modelo
+anterior persisten en PostgreSQL y MinIO y fueron recuperados tras la
+recreación del contenedor.
+
+### Documentación técnica complementaria
+
+- [Contrato de inferencia FastAPI](amq2-service-ml/mlflow_work/CONTRATO_INFERENCIA.md).
+- [Integración con Airflow](amq2-service-ml/mlflow_work/INTEGRACION_AIRFLOW.md).
+- [Montajes y comandos Docker](amq2-service-ml/mlflow_work/INTEGRACION_DOCKER.md).
+- [Control de cierre y limitaciones](amq2-service-ml/mlflow_work/CONTROL_CIERRE.md).
 
 ## 9. Consideraciones y limitaciones
 
 El modelo aprende asociaciones entre el contexto de la denuncia y la clasificación legal registrada. Sus predicciones pueden ser incorrectas y no reemplazan un análisis jurídico o una evaluación humana.
 
-El rendimiento publicado en Aprendizaje de Máquina I no debe generalizarse sin más a períodos posteriores: el conjunto original proviene de un recorte temporal concreto, el recurso fuente cambia con el tiempo y la validación aleatoria no equivale a validación temporal. Se procurará conservar el test como instancia de evaluación final y evitar la filtración de información durante cada etapa del pipeline.
+El rendimiento publicado en Aprendizaje de Máquina I no debe generalizarse sin más a períodos posteriores: el conjunto original proviene de un recorte temporal concreto, el recurso fuente cambia con el tiempo y la validación aleatoria no equivale a validación temporal. La copia de MLOps tiene una huella SHA-256 distinta de la registrada en la salida de la notebook anterior. Además, la evaluación MLOps corresponde al modelo entrenado sobre 25.000 observaciones y no constituye una réplica exacta de todos los pasos de selección, parsimonia y ajuste final del TP I. Se procurará conservar el test como instancia de evaluación final y evitar la filtración de información durante cada etapa del pipeline.
 
 ## 10. Referencias
 
@@ -204,4 +271,4 @@ El rendimiento publicado en Aprendizaje de Máquina I no debe generalizarse sin 
 
 ---
 
-*Documento inicial del equipo. Se actualizará conforme se implementen y validen los componentes del proyecto.*
+*Documento actualizado con las evidencias verificadas del componente MLflow. Los estados de Airflow, FastAPI y la validación integral deberán revisarse cuando el equipo aporte pruebas.*
