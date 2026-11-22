@@ -1,12 +1,11 @@
-"""Primera búsqueda reproducible Random Forest NYPD registrada en MLflow.
+"""Búsqueda reproducible Random Forest NYPD registrada en MLflow.
 
 La muestra de ajuste se extrae solo de train; test no interviene en la búsqueda.
-La configuración inicial es deliberadamente pequeña para validar la integración.
+Se permite una corrida inicial o ampliada mediante variables de entorno.
 """
 import os
 import time
 from pathlib import Path
-import hashlib
 
 import pandas as pd
 import mlflow
@@ -14,13 +13,17 @@ import mlflow.sklearn
 from sklearn.model_selection import train_test_split, StratifiedKFold, RandomizedSearchCV
 from sklearn.pipeline import Pipeline
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import f1_score, balanced_accuracy_score
 from nypd_features import limpieza_deterministica, NYPDFeatureTransformer
 
 DATASET = Path(os.getenv("NYPD_CSV", "/tmp/NYPD_Complaint_Data_Current_2026_Q2.csv"))
 TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
 EXPERIMENTO = "NYPD-RandomForest-entrenamiento"
 SEMILLA = 42
+MUESTRA_CV = int(os.getenv("NYPD_SAMPLE_SIZE", "6000"))
+N_ITER = int(os.getenv("NYPD_N_ITER", "2"))
+N_FOLDS = int(os.getenv("NYPD_CV_FOLDS", "2"))
+if MUESTRA_CV < 100 or N_ITER < 1 or N_FOLDS < 2:
+    raise ValueError("Configuración de muestra, iteraciones o folds no válida")
 CLASES = ["VIOLATION", "MISDEMEANOR", "FELONY"]
 TARGET = "LAW_CAT_CD"
 PREDICTORES = [
@@ -59,8 +62,8 @@ def ejecutar():
     x_train, x_test, y_train, y_test = train_test_split(
         x, y, test_size=0.2, random_state=SEMILLA, stratify=y
     )
-    # Prueba inicial acotada; test permanece completamente separado.
-    n_train = min(6000, len(x_train))
+    # Muestra exclusivamente de train; test permanece separado.
+    n_train = min(MUESTRA_CV, len(x_train))
     x_dev, _, y_dev, _ = train_test_split(
         x_train, y_train, train_size=n_train, random_state=SEMILLA, stratify=y_train
     ) if len(x_train) > n_train else (x_train, None, y_train, None)
@@ -75,24 +78,26 @@ def ejecutar():
     search = RandomizedSearchCV(
         pipeline,
         param_distributions={
-            "model__n_estimators": [40, 60],
-            "model__max_depth": [12, 18],
+            "model__n_estimators": [80, 120, 160],
+            "model__max_depth": [12, 18, None],
             "model__min_samples_leaf": [2, 5],
+            "model__max_features": ["sqrt", 0.5],
         },
-        n_iter=2,
+        n_iter=N_ITER,
         scoring={"f1_macro": "f1_macro", "balanced_accuracy": "balanced_accuracy"},
         refit="f1_macro",
-        cv=StratifiedKFold(n_splits=2, shuffle=True, random_state=SEMILLA),
+        cv=StratifiedKFold(n_splits=N_FOLDS, shuffle=True, random_state=SEMILLA),
         random_state=SEMILLA, n_jobs=1, verbose=1, error_score="raise",
     )
     mlflow.set_tracking_uri(TRACKING_URI)
     mlflow.set_experiment(EXPERIMENTO)
-    with mlflow.start_run(run_name="random_forest_prueba_inicial") as run:
+    nombre_run = f"random_forest_cv{N_FOLDS}_n{len(x_dev)}_iter{N_ITER}"
+    with mlflow.start_run(run_name=nombre_run) as run:
         mlflow.set_tags({"proyecto": "NYPD 2026 Q2", "tipo": "entrenamiento_real",
-                         "alcance": "prueba_acotada", "validacion": "CV estratificada"})
+                         "alcance": "busqueda_configurable", "validacion": "CV estratificada"})
         mlflow.log_params({
             "seed": SEMILLA, "train_total": len(x_train), "test_reservado": len(x_test),
-            "muestra_cv": len(x_dev), "cv_folds": 2, "n_iter": 2,
+            "muestra_cv": len(x_dev), "cv_folds": N_FOLDS, "n_iter": N_ITER,
             "modelo": "RandomForestClassifier", "target": TARGET,
         })
         inicio = time.perf_counter()
@@ -116,9 +121,10 @@ def ejecutar():
                 mlflow.log_metric("cv_balanced_accuracy",
                                   float(search.cv_results_["mean_test_balanced_accuracy"][i]))
         mlflow.log_text(
-            "Búsqueda inicial sobre 6000 observaciones de train como máximo. "
-            "Test se reservó sin consultar. La clase y la limpieza provienen "
-            "de la notebook del TP I. No corresponde a la evaluación final.",
+            f"Búsqueda con {len(x_dev)} observaciones de train, {N_ITER} candidatos "
+            f"y {N_FOLDS} folds. Test se reservó sin consultar. "
+            "La clase y la limpieza provienen de la notebook del TP I. "
+            "Estas métricas son de validación cruzada, no de test.",
             "metodologia.txt"
         )
         # skops no puede serializar este pipeline con el transformador
