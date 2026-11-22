@@ -30,12 +30,12 @@ FastAPI y la prueba de extremo a extremo **no** se consideran validados.
 
 ## Diferencias detectadas en la documentación
 
-El README raíz aún dice «en preparación», con casillas de MLflow y
-reproducibilidad sin marcar, porque corresponde al diseño inicial. También
+El README raíz se actualizó para distinguir el estado verificado de MLflow
+y los pendientes de Airflow, FastAPI e integración de extremo a extremo. También
 informa **279.495** registros limpios y partición 223.596/55.899 para el TP
 anterior. La ejecución MLOps informó **279.503** y 223.602/55.901. No
 reemplazar los números de origen sin explicar que corresponden a procesos
-diferentes, y revisar por qué difieren ocho registros. El README informa
+diferentes, y conservar la discrepancia hasta contar con comparación del procesamiento y de los archivos. El README informa
 F1 macro 0,4741 para el Random Forest del TP anterior, frente a 0,46011
 del nuevo modelo ajustado a una muestra de 25.000. La diferencia no
 demuestra deterioro por contenedorización sin controlar datos, versiones,
@@ -46,8 +46,13 @@ local fue comprobada en PowerShell el 22/11/2026:
 
 - Archivo: `datasets/NYPD_Complaint_Data_Current_2026_Q2.csv`
 - SHA-256: `3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`
-- La comparación con una segunda copia de origen no se realizó. La huella
-  asegura trazabilidad de los bytes de esta copia, no autenticidad de origen.
+- La notebook original registra en su salida la huella SHA-256
+  `d3ea370e2866443e738b22dbfb4983f73b48f7ff288a3e665ed33c6c3900dd1b`.
+  Las huellas son diferentes, por lo que **no se puede afirmar identidad de
+  bytes**. La diferencia de ocho registros modelables aún no tiene una causa
+  verificada: podría relacionarse con la copia de datos o el procesamiento,
+  y requiere contrastar ambas ejecuciones con evidencia. La huella local
+  permite reproducir y verificar esta copia, no autentica su procedencia.
 
 También se verificó la carga del Logged Model del run ampliado después de
 recrear Docker. Model ID: `m-ac43771116e3439ea0ad758bf04e64d5`;
@@ -74,8 +79,10 @@ sí sola la legitimidad de la fuente.
   dependencias presentes en el entorno de tarea.
 - Julián: endpoint de predicción, contrato JSON y documentación OpenAPI
   fiel a las variables y preprocesamiento del modelo.
-- Equipo: prueba end-to-end, manejo de errores y README actualizado con
-  resultados reales, instrucciones reproducibles y limitaciones.
+- Equipo: prueba end-to-end, manejo de errores y actualización del estado
+  del README cuando haya evidencias de Airflow y FastAPI.
+- Comparación explicativa fila a fila entre snapshots y limpieza del TP I/MLOps,
+  una vez disponibles ambas copias; no sustituir por una suposición.
 
 No repetir entrenamientos ni evaluación de test solo para completar
 casillas de documentación.
