@@ -1,0 +1,70 @@
+# Control de cierre de la parte MLflow — NYPD MLOps
+
+## Referencia: requisitos mínimos de la cátedra
+
+El README de `amq2-service-ml` requiere: (1) un DAG en Airflow, que
+puede realizar entrenamiento o ETL; (2) un experimento de búsqueda de
+hiperparámetros en MLflow; (3) servir el modelo de AMq I desde FastAPI;
+(4) documentación consistente con el modelo real.
+
+La búsqueda ampliada y su evaluación están completas. Los flujos Airflow,
+FastAPI y la prueba de extremo a extremo **no** se consideran validados.
+
+## Resultados MLflow confirmados
+
+- Dataset: snapshot NYPD 2026 Q2; 279.513 filas del período;
+  **279.503 para modelado** según `train_nypd.py`.
+- Train/test: 223.602 / 55.901, estratificado, seed 42.
+- Búsqueda: 25.000 registros de train, 4 candidatos, 3 folds.
+- Run de búsqueda: `996968d1706c42c29c8217cf9965d965`.
+- Métricas CV: F1 macro 0,45118020976727485;
+  balanced accuracy 0,4774512421466733.
+- Run de test: `adea305df44a4d8e89cd6f18c32a5174`.
+- Test: F1 macro 0,4601111580732929; balanced accuracy
+  0,49203424561938447; accuracy 0,4774869859215399.
+- Modelo: Random Forest ajustado a la muestra de 25.000, no a todo train.
+- `classification_report_test.json` y `confusion_matrix_test.json`
+  identificados en MinIO.
+- Montajes de dataset y scripts, recuperación del Logged Model y preflight
+  verificados en el contenedor `mlflow` después de recrearlo.
+
+## Diferencias detectadas en la documentación
+
+El README raíz aún dice «en preparación», con casillas de MLflow y
+reproducibilidad sin marcar, porque corresponde al diseño inicial. También
+informa **279.495** registros limpios y partición 223.596/55.899 para el TP
+anterior. La ejecución MLOps informó **279.503** y 223.602/55.901. No
+reemplazar los números de origen sin explicar que corresponden a procesos
+diferentes, y revisar por qué difieren ocho registros. El README informa
+F1 macro 0,4741 para el Random Forest del TP anterior, frente a 0,46011
+del nuevo modelo ajustado a una muestra de 25.000. La diferencia no
+demuestra deterioro por contenedorización sin controlar datos, versiones,
+parámetros y tamaño de entrenamiento.
+
+El README solicita verificar el snapshot mediante **SHA-256**. Aún no hay
+una huella comprobada registrada en esta documentación: pendiente.
+
+## Próxima verificación no destructiva
+
+Desde PowerShell en `amq2-service-ml`, ejecutar:
+
+```powershell
+Get-FileHash .\datasets\NYPD_Complaint_Data_Current_2026_Q2.csv -Algorithm SHA256
+```
+
+Registrar nombre, tamaño, huella SHA-256 y procedencia del snapshot en la
+bitácora y, si coincide con la copia de origen, dejarlo documentado.
+La huella permite detectar cambios de bytes entre copias; no prueba por
+sí sola la legitimidad de la fuente.
+
+## Pendiente para cierre del grupo
+
+- Federico: DAG importable y ejecución comprobada, con archivos y
+  dependencias presentes en el entorno de tarea.
+- Julián: endpoint de predicción, contrato JSON y documentación OpenAPI
+  fiel a las variables y preprocesamiento del modelo.
+- Equipo: prueba end-to-end, manejo de errores y README actualizado con
+  resultados reales, instrucciones reproducibles y limitaciones.
+
+No repetir entrenamientos ni evaluación de test solo para completar
+casillas de documentación.
