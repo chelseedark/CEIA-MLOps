@@ -41,10 +41,21 @@ del nuevo modelo ajustado a una muestra de 25.000. La diferencia no
 demuestra deterioro por contenedorización sin controlar datos, versiones,
 parámetros y tamaño de entrenamiento.
 
-El README solicita verificar el snapshot mediante **SHA-256**. Aún no hay
-una huella comprobada registrada en esta documentación: pendiente.
+El README solicita verificar el snapshot mediante **SHA-256**. La huella
+local fue comprobada en PowerShell el 22/11/2026:
 
-## Próxima verificación no destructiva
+- Archivo: `datasets/NYPD_Complaint_Data_Current_2026_Q2.csv`
+- SHA-256: `3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`
+- La comparación con una segunda copia de origen no se realizó. La huella
+  asegura trazabilidad de los bytes de esta copia, no autenticidad de origen.
+
+También se verificó la carga del Logged Model del run ampliado después de
+recrear Docker. Model ID: `m-ac43771116e3439ea0ad758bf04e64d5`;
+tipo `Pipeline`; etapas `['prep', 'model']`. El preflight del contenedor MLflow
+confirmó los archivos, módulos Python y respuesta HTTP 200. Esto no valida
+por sí solo la ejecución de DAG ni la API FastAPI.
+
+## Comando reproducible de comprobación del snapshot
 
 Desde PowerShell en `amq2-service-ml`, ejecutar:
 
