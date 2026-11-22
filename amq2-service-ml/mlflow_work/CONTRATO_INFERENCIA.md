@@ -4,6 +4,7 @@
 - Run de entrenamiento validado: `996968d1706c42c29c8217cf9965d965`.
 - Experimento MLflow: `NYPD-RandomForest-entrenamiento` (ID 2).
 - Modelo lógico: `pipeline_random_forest`, tipo `sklearn.pipeline.Pipeline`.
+- Model ID comprobado tras recrear Docker: `m-ac43771116e3439ea0ad758bf04e64d5`. Puede utilizarse directamente como referencia de inferencia en el entorno MLflow actual.
 - Etapas verificadas: `prep` (`NYPDFeatureTransformer`) y `model` (`RandomForestClassifier`).
 - La URI del servidor de tracking **entre contenedores Docker** es `http://mlflow:5000`. El puerto de Windows es `http://localhost:5001`; no funciona como destino de otro contenedor.
 - El modelo se almacena como *Logged Model* de MLflow 3; no confundirlo con el registro formal de versiones (*Model Registry*).
@@ -56,7 +57,7 @@ pipeline = mlflow.sklearn.load_model(f"models:/{model_id}")
 # labels = pipeline.predict(X)
 ```
 
-El `model_id` debe resolverse una vez y puede configurarse por variable de entorno para evitar búsquedas en cada petición. El modelo se guardó con `cloudpickle`: cargar exclusivamente artefactos confiables. Verificar que el contenedor FastAPI cuenta con dependencias compatibles y credenciales para MinIO. **Todavía no hay una prueba de extremo a extremo desde FastAPI.**
+El `model_id` verificado para esta corrida es `m-ac43771116e3439ea0ad758bf04e64d5`. Se puede configurar mediante una variable de entorno para evitar búsquedas en cada petición. Si se implementa una promoción de modelos en el futuro, esta referencia debe actualizarse de forma explícita. El modelo se guardó con `cloudpickle`: cargar exclusivamente artefactos confiables. Verificar que el contenedor FastAPI cuenta con dependencias compatibles y credenciales para MinIO. **Todavía no hay una prueba de extremo a extremo desde FastAPI.**
 
 ## Metodología y estado
 
