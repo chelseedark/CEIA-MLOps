@@ -1,36 +1,98 @@
-# MLflow — primer paso de Celeste y Christian
+# Componente MLflow — clasificación NYPD 2026 Q2
 
-Objetivo: verificar que el entorno Docker del docente permite crear un experimento, registrar un run y persistir un artefacto. **Esta prueba no entrena el modelo NYPD.**
+Este directorio contiene el código y la documentación del trabajo de MLflow
+realizado por Celeste Corominas y Christian Yanez Flores. Se utilizaron Docker
+Compose, MLflow 3, PostgreSQL y MinIO para registrar y recuperar un pipeline
+de clasificación multiclase construido a partir del TP I.
 
-## Procedimiento en Windows 11 (PowerShell)
+**Estado verificado:** entrenamiento y búsqueda de hiperparámetros ejecutados,
+modelo cargado y utilizado en inferencia, evaluación sobre test realizada,
+artefactos guardados, persistencia después de recrear MLflow y montaje
+reproducible de CSV y scripts comprobados. La ejecución desde Airflow y la API
+FastAPI siguen pendientes de validación del equipo.
 
-1. Abrir Docker Desktop y verificar «Engine running».
-2. Abrir PowerShell en `amq2-service-ml`.
-3. Si fuera necesario iniciar los servicios:
+## Archivos y responsabilidades
+
+| Archivo | Función |
+| --- | --- |
+| `nypd_features.py` | Limpieza determinística y `NYPDFeatureTransformer` heredado del TP I |
+| `train_nypd.py` | Partición train/test, búsqueda Random Forest, validación cruzada y registro MLflow |
+| `evaluate_nypd.py` | Evaluación del modelo guardado sobre test reservado y registro de métricas y reportes |
+| `check_connection.py` | Verificación inicial del servidor de tracking |
+| `preflight_airflow.py` | Comprobación no destructiva de dataset, scripts, dependencias y conexión MLflow |
+| `CIERRE_TECNICO_MLFLOW.md` | Informe consolidado: flujo ejecutado, métricas, decisiones y limitaciones |
+| `CONTRATO_INFERENCIA.md` | Entrada de 15 variables y referencia al modelo para FastAPI |
+| `INTEGRACION_AIRFLOW.md` | Entradas, requisitos y límites de la integración con el DAG |
+| `INTEGRACION_DOCKER.md` | Activación de los montajes de solo lectura y verificación local |
+| `CONTROL_CIERRE.md` | Auditoría de requisitos, diferencias de snapshot y pendientes del equipo |
+
+El archivo `../docker-compose.mlflow-work.yaml` agrega los montajes al
+contenedor MLflow sin modificar el Compose base del docente.
+
+## Verificación reproducible en Windows 11
+
+En PowerShell, desde `amq2-service-ml`, con Docker Desktop funcionando
+y el CSV en `datasets/NYPD_Complaint_Data_Current_2026_Q2.csv`:
 
 ```powershell
-docker compose --profile all up -d
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all config --quiet
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all up -d mlflow
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec mlflow python -u /workspace/mlflow_work/preflight_airflow.py
 ```
 
-4. Si el repositorio ya está clonado, actualizarlo desde GitHub Desktop (Fetch origin / Pull origin) para disponer del script.
-5. Copiar el archivo al contenedor existente:
+Se comprobó que los archivos y las dependencias están disponibles en el
+contenedor MLflow y que el servidor responde HTTP 200; no se genera
+ningún entrenamiento al ejecutar el preflight. No utilizar `down -v`,
+porque elimina volúmenes persistentes.
+
+### Entrenamiento (solo si se decide realizar una corrida nueva)
 
 ```powershell
-docker cp .\mlflow_work\check_connection.py mlflow:/tmp/check_connection.py
+docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec -e NYPD_SAMPLE_SIZE=25000 -e NYPD_N_ITER=4 -e NYPD_CV_FOLDS=3 mlflow python -u /workspace/mlflow_work/train_nypd.py
 ```
 
-6. Ejecutar la prueba desde el contenedor:
+Este comando crea ejecuciones nuevas de búsqueda y modelado; **no** hace
+falta volver a entrenar para consultar el modelo que ya se registró.
+La selección de hiperparámetros se hace únicamente con train y CV,
+manteniendo test separado.
 
-```powershell
-docker compose --profile all exec mlflow python /tmp/check_connection.py
-```
+## Experimentos, modelo y evaluación comprobados
 
-7. Comprobar en http://localhost:5001 el experimento `NYPD-MLflow-verificacion`, run `prueba-conexion`, artefacto `verificacion.txt`.
+- Experimento MLflow: `NYPD-RandomForest-entrenamiento` (ID 2).
+- Run de entrenamiento: `996968d1706c42c29c8217cf9965d965`.
+- Logged Model: `m-ac43771116e3439ea0ad758bf04e64d5`, pipeline `['prep','model']`.
+- Datos: 279.503 filas modelables; train 223.602, test 55.901.
+- Búsqueda: muestra de 25.000, cuatro candidatos, tres folds.
+- F1 macro CV: 0,45118020976727485.
+- Balanced accuracy CV: 0,4774512421466733.
+- Run de test: `adea305df44a4d8e89cd6f18c32a5174`.
+- F1 macro test: 0,4601111580732929.
+- Balanced accuracy test: 0,49203424561938447.
+- Accuracy test: 0,4774869859215399.
 
-El servidor MLflow escucha en el puerto 5000 **dentro** del contenedor y se expone en el puerto 5001 de Windows según el archivo .env observado. No se generan métricas falsas ni se ejecuta entrenamiento.
+Los artefactos JSON `classification_report_test.json` y
+`confusion_matrix_test.json` están identificados en MinIO.
+El modelo de este run se ajustó sobre **25.000 casos** y no sobre los
+223.602 casos completos de train. El tratamiento de faltantes y el
+preprocesamiento aprendido se encapsulan parcialmente en el pipeline;
+las características temporales y de demora requieren una limpieza
+determinística anterior a `predict` (consultar contrato de inferencia).
 
-## Próximo desarrollo
+## Trazabilidad del dataset y límites
 
-Aislar el preprocesamiento y el pipeline Random Forest de la notebook original; registrar una búsqueda de hiperparámetros con validación cruzada estratificada y métricas F1 macro y balanced accuracy, sin usar test para selección. Guardar el pipeline completo y documentar cómo lo cargará FastAPI.
+Huella SHA-256 comprobada del CSV utilizado en MLOps:
+`3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`.
+La notebook de AMq I registra otra huella,
+`d3ea370e2866443e738b22dbfb4983f73b48f7ff288a3e665ed33c6c3900dd1b`,
+y 279.495 observaciones modelables. La diferencia de ocho registros y
+la falta de identidad de bytes son limitaciones documentadas: la causa
+exacta no ha sido verificada comparando ambas copias.
 
-Referencia: [notebook del TP I](../../notebooks/TP_Final_Amq_COROMINAS_YANEZ_FLORES.ipynb).
+Se conserva la compatibilidad con la versión del modelo que se registró;
+el formato `cloudpickle` requiere deserializar solo código confiable.
+En ningún caso se debe utilizar el resultado de test para seleccionar
+nuevos hiperparámetros.
+
+Para el análisis completo, las métricas por clase, el flujo ejecutado
+y los límites de la integración, consultar
+[el cierre técnico](CIERRE_TECNICO_MLFLOW.md).
