@@ -133,6 +133,12 @@ El alcance previsto es:
 
 ## 5. Arquitectura propuesta
 
+### Flujo implementado y flujo pendiente
+
+La secuencia **comprobada** comprende snapshot CSV local → limpieza determinística → separación train/test → búsqueda Random Forest sobre train → registro del pipeline en MLflow → evaluación sobre test reservado → reportes de test en MinIO. La persistencia del modelo y el acceso a los scripts por montajes Docker también fueron verificados tras recrear el contenedor.
+
+La orquestación desde un DAG y el consumo del modelo desde FastAPI son etapas de integración **pendientes de validación**, no resultados inferidos de las pruebas de MLflow. El diagrama siguiente representa el objetivo completo y debe leerse junto con esta distinción.
+
 La arquitectura siguiente describe el **flujo objetivo de integración**. Docker, MLflow, PostgreSQL y MinIO ya se verificaron; la ejecución controlada del DAG y las predicciones reales desde FastAPI siguen pendientes.
 
 ```mermaid
@@ -251,6 +257,7 @@ recreación del contenedor.
 - [Contrato de inferencia FastAPI](amq2-service-ml/mlflow_work/CONTRATO_INFERENCIA.md).
 - [Integración con Airflow](amq2-service-ml/mlflow_work/INTEGRACION_AIRFLOW.md).
 - [Montajes y comandos Docker](amq2-service-ml/mlflow_work/INTEGRACION_DOCKER.md).
+- [Cierre técnico de MLflow: flujo, resultados y limitaciones](amq2-service-ml/mlflow_work/CIERRE_TECNICO_MLFLOW.md).
 - [Control de cierre y limitaciones](amq2-service-ml/mlflow_work/CONTROL_CIERRE.md).
 
 ## 9. Consideraciones y limitaciones
