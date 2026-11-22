@@ -121,9 +121,14 @@ def ejecutar():
             "de la notebook del TP I. No corresponde a la evaluación final.",
             "metodologia.txt"
         )
+        # skops no puede serializar este pipeline con el transformador
+        # personalizado del TP I. cloudpickle conserva esa clase.
+        # Cargar únicamente modelos generados por fuentes confiables.
         mlflow.sklearn.log_model(
-            search.best_estimator_, name="pipeline_random_forest",
-            code_paths=[str(Path(__file__).with_name("nypd_features.py"))]
+            search.best_estimator_,
+            name="pipeline_random_forest",
+            serialization_format="cloudpickle",
+            code_paths=[str(Path(__file__).with_name("nypd_features.py"))],
         )
         print(f"Run ID: {run.info.run_id}", flush=True)
         print(f"Mejor CV F1 macro: {search.best_score_:.4f}", flush=True)
