@@ -39,8 +39,10 @@ instaladas.
 
 El modelo se carga una sola vez, en segundo plano al iniciar el servidor, y
 se reutiliza en todas las solicitudes. Si la carga falla (por ejemplo, porque
-MLflow todavía no responde), `/health` lo informa y la carga se reintenta en
-la siguiente predicción.
+MLflow todavía no responde), `/health` lo informa y durante 30 segundos
+`/predict` responde 503 al instante, sin volver a intentar; pasado ese
+tiempo, la siguiente predicción reintenta la carga. Una carga fallida no
+deja archivos temporales.
 
 ## Estructura
 
@@ -86,6 +88,7 @@ con el del nuevo modelo; `/health` muestra cualquier diferencia en
 | --- | --- | --- |
 | `MODEL_URI` | sí, para predecir | URI del Logged Model, por ejemplo `models:/m-59bdc18c7d7641ad8922a123c86d0109`. El ID lo genera MLflow al entrenar y es distinto en cada instalación: no hay valor por defecto. Sin esta variable la API arranca, pero `/predict` responde 503. |
 | `MLFLOW_TRACKING_URI` | no | Servidor de tracking. Por defecto `http://mlflow:5000` (nombre del servicio en la red Docker; `localhost:5001` solo sirve desde la computadora anfitriona). |
+| `MLFLOW_HTTP_REQUEST_MAX_RETRIES`, `MLFLOW_HTTP_REQUEST_TIMEOUT` | no | Reintentos y timeout (s) de las llamadas a MLflow. La imagen los fija en `2` y `10` para que una carga con MLflow caído falle en segundos (los valores por defecto de MLflow, 7 y 120, la demoran varios minutos). Se pueden sobrescribir con `-e`. |
 | `MLFLOW_S3_ENDPOINT_URL` | sí | Endpoint de MinIO, `http://s3:9000` dentro de Docker. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | sí | Credenciales de MinIO. En el entorno docente son `MINIO_ACCESS_KEY` / `MINIO_SECRET_ACCESS_KEY` del `.env`. |
 
@@ -245,8 +248,8 @@ docker run --rm --network amq2-service-ml_backend -e MODEL_URI=models:/<ID-del-m
 | `test_api.py` | Rutas HTTP, códigos 422/503/500, ciclo de vida y contrato OpenAPI |
 
 Sin `MODEL_URI` se omiten las pruebas que necesitan MLflow, y sin el CSV o
-`mlflow_work/` las que los requieren. La suite completa (76 pruebas) tarda
-unos 2 minutos. Si un modelo se reentrena con otro snapshot, hay que volver
+`mlflow_work/` las que los requieren. La suite completa (88 pruebas) tarda
+unos 3 minutos. Si un modelo se reentrena con otro snapshot, hay que volver
 a correr las pruebas de equivalencia (ver la bitácora, sección 8.2).
 
 ## Limitaciones conocidas
@@ -259,6 +262,12 @@ a correr las pruebas de equivalencia (ver la bitácora, sección 8.2).
   confiables.
 - No hay promoción automática de modelos: si se reentrena, hay que
   actualizar `MODEL_URI`.
+- `/health` responde 200 aunque el modelo no esté disponible: indica que el
+  servidor funciona. Para saber si puede predecir hay que leer
+  `modelo.disponible` (o `estado`).
+- Antes de cargar, el servicio quita de `sys.modules` los módulos con el
+  mismo nombre que los archivos de `code/` del modelo. Por eso los
+  `code_paths` del modelo deben contener solo `nypd_features.py`.
 
 El detalle de decisiones, pruebas y pendientes está en
 [`docs/BITACORA_TECNICA.md`](docs/BITACORA_TECNICA.md).

@@ -158,7 +158,9 @@ def _registrar_rutas(app: FastAPI):
             "`modelo.error` explica el motivo."
         ),
     )
-    def health(request: Request) -> HealthResponse:
+    async def health(request: Request) -> HealthResponse:
+        # Asíncrona: no usa el pool de hilos de las rutas síncronas, así que
+        # responde aunque /predict los tenga ocupados. estado() no bloquea.
         e = request.app.state.servicio.estado()
         modelo = EstadoModelo(
             disponible=e["cargado"], cargando=e["cargando"], model_uri=e["model_uri"],

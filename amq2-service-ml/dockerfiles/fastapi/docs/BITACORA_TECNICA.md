@@ -161,7 +161,8 @@ montados en solo lectura. Escritas antes de la implementación.
   importada (por ejemplo la de `mlflow_work/`) y la verificación fallaría.
 - `ServicioModelo` carga el modelo una sola vez, de forma perezosa y con un
   lock (solicitudes concurrentes no lo cargan dos veces). Si la carga falla,
-  guarda el motivo y reintenta en la siguiente solicitud.
+  guarda el motivo y reintenta en la siguiente solicitud. *(Modificado
+  después por la revisión externa: ver sección 12.)*
 - `predecir()` prepara los registros, ejecuta `predict_proba()` y
   `predict()`, asocia cada probabilidad a su clase por `classes_` (no por
   posición) y verifica que `predict` coincida con la clase de mayor
@@ -374,8 +375,10 @@ servidores en un mismo proceso tendría que aislarlos.
   `mlflow_work/nypd_features.py` fallará a propósito si el repositorio
   cambia después de entrenar: indica que el modelo servido usa otra versión
   de la limpieza.
-- Los artefactos se descargan en una carpeta temporal por carga y no se
-  borran: con una carga por proceso es aceptable.
+- Los artefactos de la carga exitosa quedan en una carpeta temporal
+  (`/tmp/nypd_model_*`, unos 43 MB) durante la vida del contenedor: es una
+  sola y contiene el código del modelo en uso. Las cargas fallidas eliminan
+  su carpeta (sección 12).
 - En la última corrida se silenció la `Pandas4Warning` para leer el reporte
   (`-W ignore::pandas.errors.Pandas4Warning`); la advertencia sigue
   existiendo (sección 8.1).
@@ -392,11 +395,45 @@ servidores en un mismo proceso tendría que aislarlos.
   `mlflow_work/__pycache__/`; también está ignorada y puede borrarse.
 - **Etiqueta de imagen:** las pruebas usan `nypd-api:dev`, distinta de
   `backend_fastapi` del compose, para no interferir con él.
-- **Script de pruebas:** el comando de la sección 12 se ejecuta a mano; no
+- **Script de pruebas:** el comando de la sección 13 se ejecuta a mano; no
   hay todavía un script versionado ni CI que lo corra.
 - **Ejecución como usuario sin privilegios:** las pruebas instalan
   `requirements-dev.txt` con `pip --user` dentro del contenedor descartable
   (unos segundos por corrida).
+
+### 8.6 Limitación aceptada: purga de `sys.modules`
+
+Antes de cargar, `cargar_desde_mlflow()` quita de `sys.modules` todo módulo
+cuyo nombre coincida con un archivo `.py` de `code/` del modelo, para que el
+transformador y la limpieza provengan de los artefactos.
+
+- **Concurrencia:** sin riesgo. La purga ocurre con el lock tomado y solo
+  mientras no hay modelo cargado, de modo que ninguna predicción está usando
+  ese módulo; una vez cargado, el modelo no se recarga. Las funciones y
+  clases ya cargadas conservan sus referencias aunque el módulo salga de
+  `sys.modules`.
+- **Efecto secundario posible:** si el modelo incluyera en `code_paths` un
+  archivo con nombre de un módulo existente (`utils.py`, `json.py`), se
+  quitaría ese módulo del proceso. Hoy solo viaja `nypd_features.py`.
+- **Alcance práctico:** en la API real nadie importa `nypd_features` antes
+  de cargar; la purga tiene efecto sobre todo en las pruebas, donde la copia
+  de `mlflow_work/` ya está importada.
+- **Decisión:** se mantiene el mecanismo. Condición acordable con Celeste y
+  Christian: los `code_paths` del modelo deben contener solo
+  `nypd_features.py` (sección 10). Si se quisiera blindar, bastaría con no
+  purgar módulos que provengan de la instalación de Python.
+
+### 8.7 Limitación aceptada: `/health` responde 200 sin modelo
+
+`/health` informa que el servidor funciona (200) y, por separado, si el
+modelo está disponible (`modelo.disponible`, `estado: ok | degradado`).
+Separar ambas cosas permite diagnosticar un `MODEL_URI` incorrecto o un
+MLflow caído desde la propia API. Consecuencia: un healthcheck de Compose
+con `curl --fail /health` marca el contenedor como sano aunque no pueda
+predecir. En el TP ningún servicio depende de que la API esté lista, así
+que se acepta. Si el equipo quiere que Compose refleje la disponibilidad del
+modelo, se agregaría una ruta `/ready` (503 sin modelo); no se implementa
+por ahora.
 
 ## 9. Pendientes de integración
 
@@ -443,7 +480,7 @@ servidores en un mismo proceso tendría que aislarlos.
 | Todos | Cómo se integra FastAPI en Docker Compose: modificar el servicio del compose base o agregar un override. Propuesta: `MODEL_URI` y `MLFLOW_TRACKING_URI` por entorno, sin depender de Airflow, healthcheck `curl --fail /health`. |
 | Todos | Cómo se fija `MODEL_URI` en cada instalación sin versionar un ID propio de una máquina. |
 | Todos | Eliminar el `app.py` del docente en el mismo cambio que adapte el compose. |
-| Celeste y Christian | Contrato con la API: mantener `nypd_features.py` en `code_paths` al registrar el modelo, conservar el nombre `limpieza_deterministica` y avisar cualquier cambio de la limpieza o de `PREDICTORES` / `CRITICAS`. |
+| Celeste y Christian | Contrato con la API: mantener `nypd_features.py` (y solo ese archivo) en `code_paths` al registrar el modelo, conservar el nombre `limpieza_deterministica` y avisar cualquier cambio de la limpieza o de `PREDICTORES` / `CRITICAS` (ver 8.6). |
 | Federico | Si el DAG reentrena, el nuevo modelo tiene otro ID: acordar cómo se comunica para actualizar `MODEL_URI` (o, más adelante, registrar con nombre y alias). |
 | Todos | Prueba de extremo a extremo con `--profile all` una vez integrados DAG y API. |
 
@@ -485,14 +522,90 @@ contenedor y devolvió 200.
 Ninguna de estas dependencias afecta la ejecución independiente de la API.
 Todas se resuelven al acordar la integración con Compose (sección 10).
 
-**Registro en Git:** los 17 archivos del componente se registran en un
-commit local de la rama `feature/fastapi`, sin push ni pull request. Por
-decisión explícita, ese commit no elimina `app.py` ni modifica Docker
-Compose: ambos temas se resolverán en la integración con el equipo. Los
-problemas y decisiones pendientes que hay que comunicar son los de la
-sección 10.
+**Registro en Git:** los 17 archivos del componente se registraron en el
+commit `560eb4e` de la rama `feature/fastapi`, publicada en `origin` sin
+pull request. Por decisión explícita, ese commit no elimina `app.py` ni
+modifica Docker Compose: ambos temas se resolverán en la integración con el
+equipo. Los problemas y decisiones pendientes que hay que comunicar son los
+de la sección 10.
 
-## 12. Cómo ejecutar las pruebas
+## 12. Correcciones tras la revisión externa
+
+Una auditoría externa de `feature/fastapi` revisó cinco puntos. Se
+priorizaron así:
+
+| # | Tema | Gravedad | Resolución |
+| --- | --- | --- | --- |
+| 1 | Compose ejecuta `uvicorn app:app` y no pasa `MODEL_URI` / `MLFLOW_TRACKING_URI` | Alta | En la integración, con el equipo (secciones 9 y 10) |
+| 2 | Purga de `sys.modules` | Baja | Limitación aceptada (8.6) |
+| 3 | Reintentos de carga con MLflow caído | Media | **Corregido** antes del PR |
+| 4 | `/health` 200 sin modelo | Baja | Limitación aceptada (8.7); sin `/ready` por ahora |
+| 5 | Carpetas temporales de cargas fallidas | Baja | **Corregido** antes del PR |
+
+**Problema del punto 3 (verificado):** con los valores por defecto de
+MLflow 3.16.1 (7 reintentos, factor de espera 2, timeout de 120 s), una
+carga contra un servidor que rechaza conexiones tardó unos 250 s. Cada
+`/predict` sin modelo reintentaba con el lock tomado. Las demás solicitudes
+esperaban y después reintentaban una por una. Como `/health` era síncrona,
+compartía el pool de 40 hilos y podía quedar bloqueada. Una prueba nueva
+reprodujo ese bloqueo antes de la corrección.
+
+**Correcciones:**
+
+- `Dockerfile`: `ENV MLFLOW_HTTP_REQUEST_MAX_RETRIES=2` y
+  `MLFLOW_HTTP_REQUEST_TIMEOUT=10`, sobrescribibles con `-e`.
+- `model_service.py`:
+  - **Pausa de 30 s** (`PAUSA_TRAS_FALLO`) después de un fallo. Durante la
+    pausa, `cargar()` lanza `ModeloNoDisponible` al instante con el último
+    error y el tiempo restante, sin descargar. La comprobación se repite
+    después de obtener el lock, así que las solicitudes que esperaban
+    mientras otra fallaba no reintentan.
+  - Toda excepción del cargador, aunque sea inesperada, se convierte en
+    `ModeloNoDisponible`, queda registrada y activa la pausa.
+  - `cargar_desde_mlflow()` elimina su carpeta temporal ante cualquier
+    falla, incluidas las posteriores a la descarga. La validación de clases
+    también ocurre ahí, para que un modelo rechazado no deje archivos.
+  - Reloj inyectable, solo para las pruebas.
+- `main.py`: `/health` pasa a `async def`. `estado()` no bloquea, así que
+  responde aunque el pool de hilos esté ocupado. Su contrato HTTP no cambia.
+
+**Pruebas — 88 aprobadas, 0 fallidas** (76 anteriores + 12 nuevas). Las
+nuevas se escribieron antes de la corrección y se las vio fallar.
+
+- **`test_model_service.py`:**
+  - sin reintentos durante la pausa;
+  - la pausa vale 30 s por defecto;
+  - 5 solicitudes concurrentes con MLflow caído producen un solo intento;
+  - una excepción inesperada se informa y activa la pausa;
+  - el Dockerfile define los valores;
+  - con la configuración de la imagen, un MLflow caído falla en menos de
+    20 s;
+  - una carga fallida no deja carpeta;
+  - una falla posterior a la descarga elimina la carpeta;
+  - una carga exitosa conserva una sola carpeta con `model.pkl` y `code/`.
+
+  La prueba de reintento existente se adaptó: ahora el reintento ocurre
+  pasada la pausa.
+- **`test_api.py`:**
+  - `/predict` responde 503 en menos de 2 s, tres veces, sin nuevas cargas;
+  - `/health` es asíncrona;
+  - con el pool limitado a un hilo y ocupado por un `/predict`, `/health`
+    responde.
+- **Verificación con el contenedor real**, apuntando a un MLflow
+  inexistente:
+  - la carga inicial falló en 10 s (antes, unos 250 s);
+  - tres `/predict` respondieron 503 en 24 a 143 ms;
+  - el log registra un solo intento;
+  - `/tmp` quedó vacío.
+
+  `nypd-api-dev` se recreó con la imagen nueva y predice normalmente.
+
+**Archivos modificados en esta corrección:** `Dockerfile`,
+`nypd_api/model_service.py`, `nypd_api/main.py`, `tests/dobles.py`,
+`tests/test_model_service.py`, `tests/test_api.py`, `README.md` y esta
+bitácora.
+
+## 13. Cómo ejecutar las pruebas
 
 Desde PowerShell en `amq2-service-ml`, con la imagen `nypd-api:dev`
 construida, el perfil `mlflow` levantado y el CSV en `datasets/`
@@ -503,7 +616,7 @@ docker run --rm --network amq2-service-ml_backend -e MODEL_URI=models:/m-59bdc18
 ```
 
 Sin `MODEL_URI` se omiten las pruebas con MLflow; sin el CSV o sin
-`mlflow_work/` se omiten las que los necesitan. La suite completa tarda
-unos 2 minutos. Si se modificó el código de `nypd_api/`, reconstruir la
+`mlflow_work/` se omiten las que los necesitan. La suite completa (88 pruebas)
+tarda unos 3 minutos. Si se modificó el código de `nypd_api/`, reconstruir la
 imagen antes de probarla con `docker run`; las pruebas, en cambio, montan el
 código de la carpeta y no requieren reconstruir.

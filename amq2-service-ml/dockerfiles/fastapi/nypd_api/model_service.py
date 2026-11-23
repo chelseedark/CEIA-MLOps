@@ -9,7 +9,9 @@ su `requirements.txt` con las instaladas.
 
 `ServicioModelo` carga el modelo una sola vez, de forma perezosa y segura
 entre hilos, y lo reutiliza en todas las solicitudes. Si la carga falla, el
-error queda registrado y se reintenta en la siguiente solicitud.
+error queda registrado y no se reintenta durante PAUSA_TRAS_FALLO segundos;
+pasada la pausa, la siguiente solicitud vuelve a intentarlo. Una carga
+fallida no deja archivos temporales.
 
 Errores:
 - `ModeloNoDisponible`: falta MODEL_URI o no se pudo cargar/validar el
@@ -23,9 +25,12 @@ fuentes confiables.
 """
 import hashlib
 import logging
+import math
+import shutil
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -43,6 +48,10 @@ logger = logging.getLogger(__name__)
 CLASES: tuple[str, ...] = get_args(ClaseLegal)
 ETAPAS_ESPERADAS = ["prep", "model"]
 FUNCION_LIMPIEZA = "limpieza_deterministica"
+
+# Segundos sin reintentar la carga después de un fallo. Evita que, con MLflow
+# caído, cada solicitud dispare una nueva descarga.
+PAUSA_TRAS_FALLO = 30
 
 # Nombre en requirements.txt del modelo → paquete instalado equivalente.
 _EQUIVALENTES = {"mlflow": ("mlflow", "mlflow-skinny")}
@@ -74,38 +83,49 @@ Cargador = Callable[[str, str], ModeloCargado]
 # ============================================================
 
 def cargar_desde_mlflow(model_uri: str, tracking_uri: str) -> ModeloCargado:
-    """Descarga, carga y verifica el Logged Model. Lanza `ModeloNoDisponible`."""
+    """Descarga, carga y verifica el Logged Model. Lanza `ModeloNoDisponible`.
+
+    Si la carga falla en cualquier paso, se elimina la carpeta temporal de esa
+    descarga. Solo se conserva la de una carga exitosa, que contiene el código
+    (`code/nypd_features.py`) del modelo en uso.
+    """
+    destino = Path(tempfile.mkdtemp(prefix="nypd_model_"))
     try:
-        import mlflow
-        import mlflow.sklearn
-
-        # La URI se fija en cada carga y también como registry URI: MLflow
-        # guarda ambas como estado global del proceso y una carga anterior
-        # contra otro servidor no debe influir en esta.
-        mlflow.set_tracking_uri(tracking_uri)
-        mlflow.set_registry_uri(tracking_uri)
-        destino = tempfile.mkdtemp(prefix="nypd_model_")
-        local = Path(mlflow.artifacts.download_artifacts(
-            artifact_uri=model_uri, dst_path=destino, tracking_uri=tracking_uri
-        ))
-        codigo = local / "code"
-
-        # Si un módulo con el mismo nombre ya estaba importado (otra copia o
-        # una carga anterior), el unpickler lo reutilizaría. Se descarta para
-        # que la clase del pipeline se resuelva desde los artefactos.
-        for archivo in codigo.glob("*.py"):
-            sys.modules.pop(archivo.stem, None)
-
-        pipeline = mlflow.sklearn.load_model(str(local))
-    except ModeloNoDisponible:
-        raise
+        return _cargar_en(destino, model_uri, tracking_uri)
     except Exception as exc:  # noqa: BLE001 - se informa cualquier causa de falla
+        shutil.rmtree(destino, ignore_errors=True)
+        if isinstance(exc, ModeloNoDisponible):
+            raise
         raise ModeloNoDisponible(
             f"No se pudo cargar el modelo {model_uri} desde {tracking_uri}: "
             f"{type(exc).__name__}: {exc}"
         ) from exc
 
+
+def _cargar_en(destino: Path, model_uri: str, tracking_uri: str) -> ModeloCargado:
+    import mlflow
+    import mlflow.sklearn
+
+    # La URI se fija en cada carga y también como registry URI: MLflow
+    # guarda ambas como estado global del proceso y una carga anterior
+    # contra otro servidor no debe influir en esta.
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_registry_uri(tracking_uri)
+    local = Path(mlflow.artifacts.download_artifacts(
+        artifact_uri=model_uri, dst_path=str(destino), tracking_uri=tracking_uri
+    ))
+    codigo = local / "code"
+
+    # Si un módulo con el mismo nombre ya estaba importado (otra copia o
+    # una carga anterior), el unpickler lo reutilizaría. Se descarta para
+    # que la clase del pipeline se resuelva desde los artefactos. Ver la
+    # limitación documentada en docs/BITACORA_TECNICA.md (sección 8.6).
+    for archivo in codigo.glob("*.py"):
+        sys.modules.pop(archivo.stem, None)
+
+    pipeline = mlflow.sklearn.load_model(str(local))
     limpieza, archivo = _limpieza_de_los_artefactos(pipeline, codigo, model_uri)
+    _validar_clases(pipeline, model_uri)
     distintas = _versiones_distintas(local / "requirements.txt")
     if distintas:
         logger.warning("Versiones distintas a las del modelo %s: %s", model_uri, distintas)
@@ -166,15 +186,26 @@ def _versiones_distintas(requirements: Path) -> dict[str, tuple[str, Optional[st
 # ============================================================
 
 class ServicioModelo:
-    """Mantiene el modelo cargado y ejecuta la inferencia."""
+    """Mantiene el modelo cargado y ejecuta la inferencia.
+
+    Tras un intento de carga fallido, durante `pausa_tras_fallo` segundos no
+    se vuelve a intentar: cualquier solicitud recibe `ModeloNoDisponible` al
+    instante con el último error. Las solicitudes que esperaban el lock
+    mientras ese intento fallaba tampoco reintentan.
+    """
 
     def __init__(self, model_uri: Optional[str], tracking_uri: str,
-                 cargador: Cargador = cargar_desde_mlflow):
+                 cargador: Cargador = cargar_desde_mlflow,
+                 pausa_tras_fallo: float = PAUSA_TRAS_FALLO,
+                 reloj: Callable[[], float] = time.monotonic):
         self.model_uri = model_uri
         self.tracking_uri = tracking_uri
+        self.pausa_tras_fallo = pausa_tras_fallo
         self._cargador = cargador
+        self._reloj = reloj
         self._modelo: Optional[ModeloCargado] = None
         self._error: Optional[str] = None
+        self._ultimo_fallo: Optional[float] = None
         self._lock = threading.Lock()
         self._carga_en_curso = False
 
@@ -191,30 +222,50 @@ class ServicioModelo:
         """Carga el modelo si todavía no está cargado. Lanza `ModeloNoDisponible`."""
         if self._modelo is not None:
             return self._modelo
+        self._rechazar_si_esta_en_pausa()
         with self._lock:
             if self._modelo is not None:
                 return self._modelo
+            # Otra solicitud pudo fallar mientras esta esperaba el lock.
+            self._rechazar_si_esta_en_pausa()
             try:
                 if not self.model_uri:
                     raise ModeloNoDisponible(
                         "El modelo no está cargado: MODEL_URI no está configurada."
                     )
                 modelo = self._cargador(self.model_uri, self.tracking_uri)
-                _validar_clases(modelo)
-            except ModeloNoDisponible as exc:
-                self._error = str(exc)
-                logger.error("%s", exc)
-                raise
-            self._modelo, self._error = modelo, None
+                _validar_clases(modelo.pipeline, modelo.model_uri)
+            except Exception as exc:  # noqa: BLE001 - toda falla de carga es 503
+                error = exc if isinstance(exc, ModeloNoDisponible) else ModeloNoDisponible(
+                    f"Falla inesperada al cargar el modelo {self.model_uri}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                self._error = str(error)
+                self._ultimo_fallo = self._reloj()
+                logger.error("%s Próximo intento en %s s.", error, self.pausa_tras_fallo)
+                if error is exc:
+                    raise
+                raise error from exc
+            self._modelo, self._error, self._ultimo_fallo = modelo, None, None
             logger.info("Modelo %s cargado (código %s, sha256 %s).",
                         modelo.model_uri, modelo.archivo_codigo, modelo.sha256_codigo[:12])
             return modelo
+
+    def _rechazar_si_esta_en_pausa(self):
+        fallo = self._ultimo_fallo
+        if fallo is None:
+            return
+        restante = self.pausa_tras_fallo - (self._reloj() - fallo)
+        if restante > 0:
+            raise ModeloNoDisponible(
+                f"{self._error} Próximo intento de carga en {math.ceil(restante)} s."
+            )
 
     def iniciar_carga_en_segundo_plano(self) -> threading.Thread:
         """Inicia la carga sin bloquear el arranque del servidor.
 
         Mientras dura, `estado()["cargando"]` es True. Si falla, el error
-        queda registrado y la carga se reintenta en la próxima solicitud.
+        queda registrado y la carga se reintenta pasada la pausa.
         """
         self._carga_en_curso = True
 
@@ -280,9 +331,9 @@ class ServicioModelo:
         ]
 
 
-def _validar_clases(modelo: ModeloCargado):
-    clases = [str(c) for c in getattr(modelo.pipeline, "classes_", [])]
+def _validar_clases(pipeline, model_uri: str):
+    clases = [str(c) for c in getattr(pipeline, "classes_", [])]
     if sorted(clases) != sorted(CLASES):
         raise ModeloNoDisponible(
-            f"El modelo {modelo.model_uri} tiene clases {clases}; se esperaban {list(CLASES)}."
+            f"El modelo {model_uri} tiene clases {clases}; se esperaban {list(CLASES)}."
         )

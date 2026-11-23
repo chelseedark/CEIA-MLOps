@@ -4,9 +4,12 @@ Cada respuesta se valida contra el esquema Pydantic que la API declara en
 OpenAPI. Las pruebas unitarias inyectan un ServicioModelo con un cargador
 falso; las de integración usan el Logged Model de MODEL_URI.
 """
+import inspect
 import threading
 import time
 
+import anyio
+import anyio.to_thread
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,7 +20,7 @@ from nypd_api.schemas import (ErrorPrediccion, ErrorServicio, HealthResponse,
                               InfoAPI, PredictRequest, PredictResponse,
                               RegistroNYPD)
 
-from dobles import PipelineFalso, cargador_falso
+from dobles import PipelineFalso, cargador_falso, cargador_que_falla
 
 REGISTRO = {
     "CMPLNT_NUM": "321141941",
@@ -176,6 +179,60 @@ def test_predict_falla_de_inferencia_da_500_sin_exponer_detalles(limpieza):
     assert r.status_code == 500
     detalle = ErrorServicio.model_validate(r.json()).detail
     assert "matriz inválida interna" not in detalle
+
+
+def test_predict_responde_503_rapido_durante_la_pausa_sin_nueva_carga():
+    llamadas = []
+    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000",
+                              cargador=cargador_que_falla(llamadas))
+    with TestClient(create_app(servicio)) as c:
+        esperar_carga(servicio)  # la carga inicial falla
+        inicio = time.monotonic()
+        respuestas = [c.post("/predict", json={"registros": [REGISTRO]}) for _ in range(3)]
+        duracion = time.monotonic() - inicio
+    assert [r.status_code for r in respuestas] == [503, 503, 503]
+    assert all("MLflow caído" in ErrorServicio.model_validate(r.json()).detail for r in respuestas)
+    assert llamadas == ["models:/m-x"]
+    assert duracion < 2
+
+
+def test_health_es_asincrona():
+    app = create_app(ServicioModelo(None, "http://mlflow:5000"))
+    ruta = next(r for r in app.routes if getattr(r, "path", None) == "/health")
+    assert inspect.iscoroutinefunction(ruta.endpoint)
+
+
+def test_health_responde_con_el_pool_de_hilos_ocupado(limpieza):
+    liberar = threading.Event()
+    servicio = servicio_con(limpieza, liberar=liberar)
+    with TestClient(create_app(servicio)) as c:
+        async def limitar(tokens):
+            anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+
+        original = c.portal.call(_tokens_actuales)
+        c.portal.call(limitar, 1)
+        try:
+            # /predict ocupa el único hilo esperando la carga en curso.
+            bloqueada = threading.Thread(
+                target=lambda: c.post("/predict", json={"registros": [REGISTRO]}))
+            bloqueada.start()
+            time.sleep(0.3)
+            resultado = {}
+            consulta = threading.Thread(target=lambda: resultado.update(r=c.get("/health")))
+            consulta.start()
+            consulta.join(timeout=3)
+            assert not consulta.is_alive(), "/health quedó bloqueada por el pool de hilos"
+            salud = HealthResponse.model_validate(resultado["r"].json())
+            assert salud.servidor == "ok"
+            assert salud.modelo.cargando is True
+        finally:
+            liberar.set()
+            bloqueada.join(timeout=10)
+            c.portal.call(limitar, original)
+
+
+async def _tokens_actuales():
+    return anyio.to_thread.current_default_thread_limiter().total_tokens
 
 
 def test_el_modelo_se_carga_una_sola_vez_en_el_ciclo_de_vida(limpieza):

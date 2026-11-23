@@ -6,20 +6,24 @@ distinto); la limpieza es siempre la real. Las pruebas de integración usan
 el Logged Model indicado por MODEL_URI y se omiten si no está definida.
 """
 import hashlib
+import os
+import tempfile
 import threading
+import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from nypd_api.config import Configuracion
-from nypd_api.model_service import (CLASES, ErrorInferencia,
+from nypd_api.model_service import (CLASES, PAUSA_TRAS_FALLO, ErrorInferencia,
                                     ModeloNoDisponible, ServicioModelo,
                                     cargar_desde_mlflow)
 from nypd_api.preprocessing import RegistrosInvalidos, preparar_registros
 from nypd_api.schemas import RegistroNYPD
 
 from conftest import MLFLOW_WORK, TRACKING_URI_PRUEBAS
-from dobles import PipelineFalso, cargador_falso
+from dobles import PipelineFalso, RelojFalso, cargador_falso, cargador_que_falla
 
 REGISTRO = {
     "CMPLNT_NUM": 321141941,
@@ -83,7 +87,7 @@ def test_error_de_carga_se_informa_como_modelo_no_disponible(limpieza):
     assert "servidor caído" in servicio.estado()["error"]
 
 
-def test_tras_un_error_de_carga_se_reintenta_en_la_siguiente_solicitud(limpieza):
+def test_tras_un_error_de_carga_se_reintenta_pasada_la_pausa(limpieza):
     intentos = []
     exitoso = cargador_falso(PipelineFalso(CLASES, (0.2, 0.5, 0.3)), limpieza)
 
@@ -93,13 +97,94 @@ def test_tras_un_error_de_carga_se_reintenta_en_la_siguiente_solicitud(limpieza)
             raise ModeloNoDisponible("falla transitoria")
         return exitoso(model_uri, tracking_uri)
 
-    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000", cargador=cargar)
+    reloj = RelojFalso()
+    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000", cargador=cargar, reloj=reloj)
     with pytest.raises(ModeloNoDisponible):
         servicio.predecir(registros())
+    reloj.avanzar(PAUSA_TRAS_FALLO + 0.1)
     assert len(servicio.predecir(registros())) == 1
     assert len(intentos) == 2
     assert servicio.estado()["cargado"] is True
     assert servicio.estado()["error"] is None
+
+
+def test_durante_la_pausa_no_se_reintenta_la_carga(limpieza):
+    llamadas = []
+    reloj = RelojFalso()
+    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000",
+                              cargador=cargador_que_falla(llamadas), reloj=reloj)
+    with pytest.raises(ModeloNoDisponible):
+        servicio.predecir(registros())
+    reloj.avanzar(PAUSA_TRAS_FALLO - 1)
+    for _ in range(3):
+        with pytest.raises(ModeloNoDisponible, match="MLflow caído"):
+            servicio.predecir(registros())
+    assert llamadas == ["models:/m-x"]
+
+
+def test_la_pausa_dura_30_segundos_por_defecto():
+    assert PAUSA_TRAS_FALLO == 30
+    assert ServicioModelo(None, "http://mlflow:5000").pausa_tras_fallo == 30
+
+
+def test_solicitudes_concurrentes_con_mlflow_caido_intentan_una_sola_vez(limpieza):
+    llamadas, errores = [], []
+    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000",
+                              cargador=cargador_que_falla(llamadas, demora=0.3))
+
+    def pedir():
+        try:
+            servicio.predecir(registros())
+        except ModeloNoDisponible as exc:
+            errores.append(exc)
+
+    hilos = [threading.Thread(target=pedir) for _ in range(5)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(timeout=10)
+    assert llamadas == ["models:/m-x"]
+    assert len(errores) == 5
+
+
+def test_excepcion_inesperada_del_cargador_es_modelo_no_disponible_y_activa_la_pausa(limpieza):
+    llamadas = []
+    servicio = ServicioModelo("models:/m-x", "http://mlflow:5000",
+                              cargador=cargador_que_falla(llamadas, error=RuntimeError("inesperado")))
+    with pytest.raises(ModeloNoDisponible, match="inesperado"):
+        servicio.cargar()
+    with pytest.raises(ModeloNoDisponible, match="inesperado"):
+        servicio.cargar()
+    assert llamadas == ["models:/m-x"]
+    assert servicio.estado()["cargando"] is False
+    assert "inesperado" in servicio.estado()["error"]
+
+
+def test_dockerfile_acota_reintentos_y_timeout_de_mlflow():
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert "MLFLOW_HTTP_REQUEST_MAX_RETRIES=2" in dockerfile
+    assert "MLFLOW_HTTP_REQUEST_TIMEOUT=10" in dockerfile
+
+
+def test_con_la_configuracion_de_la_imagen_un_mlflow_caido_falla_rapido(monkeypatch, tmp_path):
+    if os.environ.get("MLFLOW_HTTP_REQUEST_MAX_RETRIES") != "2":
+        pytest.skip("Fuera de la imagen nypd-api: no rige su configuración de reintentos")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", TRACKING_URI_PRUEBAS)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    inicio = time.monotonic()
+    with pytest.raises(ModeloNoDisponible):
+        cargar_desde_mlflow("models:/m-caido", "http://127.0.0.1:9")
+    assert time.monotonic() - inicio < 20
+
+
+def test_carga_fallida_elimina_su_directorio_temporal(monkeypatch, tmp_path):
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "2")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", TRACKING_URI_PRUEBAS)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(ModeloNoDisponible):
+        cargar_desde_mlflow("models:/m-caido", "http://127.0.0.1:9")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_el_modelo_se_carga_una_sola_vez_y_se_reutiliza(limpieza):
@@ -233,6 +318,29 @@ def test_codigo_del_modelo_coincide_con_mlflow_work(servicio_real):
         "La copia de nypd_features.py del modelo difiere de mlflow_work/: "
         "avisar a Celeste y Christian antes de usar este modelo."
     )
+
+
+def test_carga_exitosa_conserva_sus_artefactos(model_uri, tracking_uri, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    modelo = cargar_desde_mlflow(model_uri, tracking_uri)
+    carpetas = list(tmp_path.iterdir())
+    assert len(carpetas) == 1
+    assert (carpetas[0] / "model.pkl").is_file()
+    assert Path(modelo.archivo_codigo).is_file()
+
+
+def test_falla_posterior_a_la_descarga_elimina_el_directorio(model_uri, tracking_uri,
+                                                            monkeypatch, tmp_path):
+    import nypd_api.model_service as ms
+
+    def falla(_):
+        raise RuntimeError("requirements ilegible")
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(ms, "_versiones_distintas", falla)
+    with pytest.raises(ModeloNoDisponible, match="requirements ilegible"):
+        cargar_desde_mlflow(model_uri, tracking_uri)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_modelo_inexistente_da_modelo_no_disponible(tracking_uri):

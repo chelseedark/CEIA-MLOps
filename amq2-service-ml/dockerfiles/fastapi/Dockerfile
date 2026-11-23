@@ -9,6 +9,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# Reintentos y timeout de las llamadas HTTP de MLflow. Los valores por
+# defecto (7 reintentos, 120 s) hacen que una carga con MLflow caído tarde
+# varios minutos; con estos, falla en segundos. Se pueden sobrescribir con
+# `docker run -e` o en Docker Compose.
+ENV MLFLOW_HTTP_REQUEST_MAX_RETRIES=2 \
+    MLFLOW_HTTP_REQUEST_TIMEOUT=10
+
 # curl solo se usa para chequeos de salud desde Docker Compose.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \

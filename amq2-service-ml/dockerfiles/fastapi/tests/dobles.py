@@ -33,6 +33,31 @@ class PipelineFalso:
         return np.array([self.classes_[idx]] * len(x))
 
 
+class RelojFalso:
+    """Reloj monotónico controlable para probar la pausa tras un fallo."""
+
+    def __init__(self, inicio=1000.0):
+        self.t = inicio
+
+    def __call__(self):
+        return self.t
+
+    def avanzar(self, segundos):
+        self.t += segundos
+
+
+def cargador_que_falla(llamadas=None, demora=0.0, error=None):
+    """Cargador que siempre falla, como con MLflow caído."""
+    from nypd_api.model_service import ModeloNoDisponible
+
+    def cargar(model_uri, tracking_uri):
+        if llamadas is not None:
+            llamadas.append(model_uri)
+        time.sleep(demora)
+        raise error or ModeloNoDisponible(f"No se pudo cargar el modelo {model_uri}: MLflow caído")
+    return cargar
+
+
 def cargador_falso(pipeline, limpieza, llamadas=None, demora=0.0, liberar: threading.Event = None):
     """Cargador con la firma de `cargar_desde_mlflow`.
 
