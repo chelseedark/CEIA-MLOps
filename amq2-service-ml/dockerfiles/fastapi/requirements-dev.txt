@@ -1,0 +1,10 @@
+# Dependencias para ejecutar las pruebas de nypd_api.
+# No se instalan en la imagen de ejecución: se agregan solo en el
+# contenedor descartable donde corren los tests, sobre la imagen nypd-api,
+# para probar con exactamente las mismas versiones que usa la API.
+-r requirements.txt
+
+pytest==9.2.0
+# Cliente HTTP de fastapi.testclient.TestClient. Starlette 1.10 usa httpx2
+# y marca como obsoleto el paquete httpx.
+httpx2==2.16.2

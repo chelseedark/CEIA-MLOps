@@ -1,2 +1,28 @@
-fastapi>=0.116
-uvicorn>=0.27
+# Dependencias de ejecución de la API NYPD (nypd_api).
+# Versiones fijadas para coincidir con el entorno en que se entrenó y
+# registró el Logged Model (requirements.txt de sus artefactos en MLflow y
+# contenedor mlflow: Python 3.12.16). Si se reentrena con otras versiones,
+# actualizar este archivo con el requirements.txt del nuevo modelo.
+
+# --- Servicio REST ---------------------------------------------------------
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic==2.14.4
+
+# --- Carga del modelo desde MLflow (cliente, sin servidor) -----------------
+mlflow-skinny==3.16.1
+
+# --- Mismas versiones que el requirements.txt del Logged Model -------------
+cloudpickle==3.1.3
+numpy==2.5.5
+pandas==3.1.1
+pyarrow==25.0.1
+scikit-learn==1.9.1
+scipy==1.18.1
+
+# --- Dependencias transitivas que afectan la deserialización del pipeline --
+joblib==1.6.0
+threadpoolctl==3.8.0
+
+# --- Acceso a artefactos en MinIO (API S3) ---------------------------------
+boto3==1.44.9
