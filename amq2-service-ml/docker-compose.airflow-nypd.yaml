@@ -1,0 +1,14 @@
+# Extensión no destructiva para el DAG NYPD en Airflow 3.
+# Usar junto con docker-compose.yaml y docker-compose.mlflow-work.yaml.
+# El worker Celery necesita leer el dataset; el DAG solo utiliza librerías
+# estándar para el CSV y el cliente MLflow ya listado en requirements de Airflow.
+services:
+  airflow-worker:
+    volumes:
+      - ./datasets:/workspace/datasets:ro
+    environment:
+      NYPD_CSV: /workspace/datasets/NYPD_Complaint_Data_Current_2026_Q2.csv
+      NYPD_DATA_SHA256: 3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      NYPD_TRAIN_RUN_ID: 996968d1706c42c29c8217cf9965d965
+      NYPD_MODEL_ID: m-ac43771116e3439ea0ad758bf04e64d5
