@@ -110,20 +110,20 @@ def nypd_entrenamiento_mlflow():
         return matches[0]
 
     @task
-    def comprobar_run(run_id: str) -> None:
+    def comprobar_run(training_run_id: str) -> None:
         """Comprueba la finalización y la presencia de métricas del nuevo run."""
         import mlflow
 
         mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
-        run = mlflow.get_run(run_id)
+        run = mlflow.get_run(training_run_id)
         if run.info.status != "FINISHED":
-            raise RuntimeError(f"Run {run_id} no finalizó correctamente")
+            raise RuntimeError(f"Run {training_run_id} no finalizó correctamente")
         metrics = run.data.metrics
         for key in ("cv_f1_macro", "cv_balanced_accuracy"):
             if key not in metrics:
                 raise RuntimeError(f"Falta métrica esperada: {key}")
         print("ENTRENAMIENTO ORQUESTADO Y REGISTRADO EN MLFLOW")
-        print("Nuevo run:", run_id)
+        print("Nuevo run:", training_run_id)
         print("F1 macro CV:", metrics["cv_f1_macro"])
         print("Balanced accuracy CV:", metrics["cv_balanced_accuracy"])
         print("Los modelos y runs anteriores no se han sustituido.")
