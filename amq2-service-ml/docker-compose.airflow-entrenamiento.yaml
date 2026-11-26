@@ -1,0 +1,11 @@
+# Extensión OPCIONAL para permitir un nuevo entrenamiento en airflow-worker.
+# Combinar con docker-compose.yaml, docker-compose.mlflow-work.yaml
+# y docker-compose.airflow-nypd.yaml. No altera al DAG de validación.
+services:
+  airflow-worker:
+    volumes:
+      - ./mlflow_work:/workspace/mlflow_work:ro
+    environment:
+      NYPD_WORK_DIR: /workspace/mlflow_work
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://s3:9000
