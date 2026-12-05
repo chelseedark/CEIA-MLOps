@@ -1,281 +1,243 @@
-# Trabajo práctico final — Operaciones de Aprendizaje de Máquina (MLOps)
+# Trabajo práctico final de Operaciones de Aprendizaje de Máquina
 
-## Operacionalización de un modelo de clasificación de denuncias del NYPD
+## Operacionalización de un clasificador de denuncias del NYPD
 
-**Facultad de Ingeniería, Universidad de Buenos Aires (FIUBA)**  
-**Especialización en Inteligencia Artificial — Operaciones de Aprendizaje de Máquina**
+Especialización en Inteligencia Artificial, Facultad de Ingeniería, Universidad de Buenos Aires.
 
-### Integrantes
+Integrantes:
 
 - Christian Marcelo Yanez Flores
 - Maria Celeste Corominas
 - Federico Giordano Zacchigna
 - Julián Alejandro Fierens
 
-> **Estado del proyecto (22/11/2026):** entorno Docker, experimentos MLflow, modelo Random Forest recuperable, evaluación de test y almacenamiento de artefactos comprobados. Quedan pendientes las pruebas de funcionamiento del DAG de Airflow, el endpoint de predicción de FastAPI y la integración extremo a extremo. Las secciones que siguen distinguen los resultados del TP I de las mediciones realizadas en MLOps.
+## Resumen
 
-## 1. Resumen del proyecto
+Este trabajo toma el modelo desarrollado en Aprendizaje de Máquina I por Christian Yanez Flores y Celeste Corominas, "Clasificación multiclase de la severidad legal de denuncias del NYPD", y lo lleva a un entorno de producción simulado con contenedores. No se repite el análisis exploratorio ni se busca un modelo nuevo. El objetivo es que el entrenamiento, el seguimiento de experimentos, el registro del modelo y la exposición de predicciones queden automatizados y se puedan reproducir.
 
-El objetivo del trabajo es implementar un flujo reproducible de **Machine Learning Operations (MLOps)** que abarque la preparación de datos, el entrenamiento, el seguimiento de experimentos, la selección y el registro de modelos, y la exposición de predicciones mediante una API REST.
+El problema consiste en predecir la categoría legal con la que el NYPD registró una denuncia a partir de variables de contexto: cuándo ocurrió el hecho, dónde, en qué tipo de lugar y cuánto se demoró en reportarlo. Se dejan afuera las variables que describen el delito en sí, porque anticiparían la respuesta.
 
-Se utilizará como punto de partida el **trabajo práctico final de Aprendizaje de Máquina I desarrollado por Christian Marcelo Yanez Flores y Maria Celeste Corominas**, denominado *Clasificación multiclase de la severidad legal de denuncias del NYPD*. El foco de este nuevo proyecto no será volver a realizar el análisis exploratorio ni desarrollar otro modelo desde cero, sino transformar ese trabajo experimental en una solución ejecutable y mantenible mediante **contenedores**.
+El entorno parte de la plantilla de la cátedra que está en `amq2-service-ml/`, con Apache Airflow, MLflow, MinIO, PostgreSQL y FastAPI levantados con Docker Compose.
 
-El problema original consiste en predecir la categoría legal registrada de una denuncia a partir de variables contextuales (temporales, geográficas y del lugar del hecho), sin utilizar atributos que identifican directamente el delito y producirían *data leakage*.
+## Datos
 
-## 2. Dataset
+Se usa NYPD Complaint Data Current (Year To Date), publicado por el NYPD en NYC Open Data (recurso `5uac-w243`). El período analizado va del 1 de enero al 30 de junio de 2026 según la fecha de reporte.
 
-Se utiliza **NYPD Complaint Data Current (Year To Date)**, publicado por el New York City Police Department a través de NYC Open Data.
+Como la fuente se actualiza todo el tiempo, el proyecto trabaja con una copia congelada que se distribuye comprimida como `NYPD_Complaint_Data_Current_2026_Q2.zip`. El archivo va sin descomprimir en `amq2-service-ml/datasets/` y no se versiona en Git. Las instrucciones para descargarlo están en [data/README.md](data/README.md). La copia que usa el entorno MLOps tiene 279.513 registros y la huella SHA-256 del CSV de adentro es `3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`.
 
-- **Fuente oficial:** https://data.cityofnewyork.us/Public-Safety/NYPD-Complaint-Data-Current-Year-To-Date-/5uac-w243
-- **Identificador del recurso:** `5uac-w243`
-- **Período analizado:** del 1 de enero al 30 de junio de 2026, según la fecha de reporte.
-- **Snapshot utilizado en el TP original:** `NYPD_Complaint_Data_Current_2026_Q2.csv`
-- **Dimensiones originales informadas:** 279.513 registros y 36 variables.
-- **Registros conservados en la ejecución documentada del TP I:** 279.495 (salida guardada en la notebook).
-- **Registros modelables observados en MLOps:** 279.503; partición estratificada 223.602 train / 55.901 test.
+La variable objetivo es `LAW_CAT_CD`, con tres clases:
 
-La fuente *Current YTD* es dinámica. Por ese motivo, **el proyecto de MLOps deberá trabajar con un snapshot congelado y verificable**, no depender de la descarga de la versión actualizada del portal en cada ejecución. La ejecución MLOps utiliza el CSV local `amq2-service-ml/datasets/NYPD_Complaint_Data_Current_2026_Q2.csv`, excluido de Git. Su huella SHA-256, comprobada en Windows mediante `Get-FileHash`, es `3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF`. La salida guardada de la notebook original informa otra huella (`d3ea370e2866443e738b22dbfb4983f73b48f7ff288a3e665ed33c6c3900dd1b`), por lo que no se debe afirmar identidad de bytes entre ambas copias. La diferencia de ocho registros modelables todavía no está explicada mediante una comparación fila a fila; la notebook también contiene salidas de distintas etapas que deben verificarse al volver a ejecutarla. La trazabilidad de la copia MLOps está fijada, pero la equivalencia con el snapshot inicial sigue sin demostrarse.
-
-### Variable objetivo
-
-La variable a predecir es `LAW_CAT_CD`, con tres clases:
-
-| Clase | Descripción simplificada | Proporción en el TP original |
+| Clase | Significado | Proporción en el TP original |
 |---|---|---:|
-| `VIOLATION` | Infracción | 16,36 % |
-| `MISDEMEANOR` | Delito de menor gravedad penal | 52,15 % |
-| `FELONY` | Delito grave | 31,49 % |
+| VIOLATION | Infracción | 16,36 % |
+| MISDEMEANOR | Delito menor | 52,15 % |
+| FELONY | Delito grave | 31,49 % |
 
-Estas categorías reflejan la **clasificación legal registrada** por el NYPD; no deben interpretarse como una medición causal de la gravedad del hecho ni como una decisión judicial.
+Estas categorías son la clasificación legal que figura en el registro policial. No equivalen a una medición de la gravedad real del hecho ni a una decisión judicial.
 
-### Variables de entrada
-
-El modelo utiliza 15 predictores contextuales, algunos de ellos derivados durante el preprocesamiento:
+El modelo recibe 15 predictores, algunos derivados durante la limpieza:
 
 ```text
 LATITUDE                 LONGITUDE
 DEMORA_REPORTE_DIAS      CMPLNT_FR_MONTH
 CMPLNT_FR_DOW            CMPLNT_FR_HOUR
-CRM_ATPT_CPTD_CD        LOC_OF_OCCUR_DESC
+CRM_ATPT_CPTD_CD         LOC_OF_OCCUR_DESC
 PREM_TYP_DESC            HADEVELOPT
 STATION_NAME             PARKS_NM
 HOUSING_PSA              TRANSIT_DISTRICT
 JURIS_DESC
 ```
 
-Se excluyen expresamente `PD_CD`, `PD_DESC`, `KY_CD` y `OFNS_DESC`, por su relación directa o casi directa con la variable objetivo, así como `CMPLNT_NUM`, por ser un identificador. El modelo original tampoco incorpora atributos sensibles de víctimas o sospechosos.
+Quedan excluidas `PD_CD`, `PD_DESC`, `KY_CD` y `OFNS_DESC`, que están directamente ligadas a la clase, y `CMPLNT_NUM`, que es un identificador. Tampoco se usan atributos de víctimas o sospechosos.
 
-## 3. Modelo de partida y resultados previos
+## Modelo de partida
 
-En Aprendizaje de Máquina I se compararon baselines y modelos supervisados mediante validación cruzada estratificada. El modelo finalmente seleccionado fue un **Random Forest**, acompañado de un `Pipeline` de `scikit-learn` para garantizar que las transformaciones aprendidas se ajustaran exclusivamente con los datos de entrenamiento.
+En Aprendizaje de Máquina I se compararon baselines y varios modelos con validación cruzada estratificada, usando F1 macro como métrica principal y balanced accuracy como complemento. El elegido fue un Random Forest dentro de un `Pipeline` de scikit-learn, de modo que el escalado, la codificación de categóricas y las variables cíclicas se ajustan solo con datos de entrenamiento. La partición fue 80/20 estratificada con semilla 42.
 
-Principales decisiones metodológicas heredadas:
-
-- Partición estratificada de 80 % entrenamiento y 20 % prueba: 223.596 y 55.899 observaciones.
-- Selección de familias sobre una muestra estratificada de entrenamiento de 50.000 casos, con tres folds.
-- **F1 macro** como métrica principal y *balanced accuracy* como complemento.
-- Comparación con baseline de clase mayoritaria y baseline contextual por tipo de lugar.
-- Búsqueda de hiperparámetros con `RandomizedSearchCV` y selección final considerando desempeño y parsimonia.
-- Preprocesamiento con escalado, variables temporales cíclicas y codificación de variables categóricas; el pipeline original produce 43 características transformadas.
-- Semilla de referencia: `42`.
-
-### Resultados obtenidos en el TP de Aprendizaje de Máquina I
-
-| Modelo | Accuracy en test | Balanced accuracy | F1 macro |
+| Modelo | Accuracy | Balanced accuracy | F1 macro |
 |---|---:|---:|---:|
 | Baseline de clase mayoritaria | 0,5215 | 0,3333 | 0,2285 |
 | Baseline contextual | 0,5258 | 0,3444 | 0,2642 |
-| **Random Forest seleccionado** | **0,5107** | **0,4819** | **0,4741** |
+| Random Forest seleccionado | 0,5107 | 0,4819 | 0,4741 |
 
-Otras métricas del Random Forest original: ROC-AUC macro One-vs-Rest de **0,6812** e intervalo bootstrap del 95 % del F1 macro de **[0,4699; 0,4783]**.
+El Random Forest obtuvo además un ROC-AUC macro one-vs-rest de 0,6812 y un intervalo bootstrap del 95 % para el F1 macro de [0,4699; 0,4783].
 
-**Importante:** estos valores corresponden al trabajo anterior; los resultados MLOps se presentan a continuación. No constituyen una comparación controlada: el nuevo modelo fue ajustado con una muestra de entrenamiento de 25.000 observaciones, y no se ha demostrado que los dos archivos CSV sean idénticos.
+## Resultados en el entorno MLOps
 
-### Resultados verificados en el entorno MLOps
+La limpieza, el transformador `NYPDFeatureTransformer` y el entrenamiento se pasaron de la notebook a scripts de Python en `amq2-service-ml/mlflow_work/`. El entrenamiento corre dentro de los contenedores y registra todo en MLflow.
 
-El pipeline `NYPDFeatureTransformer` + `RandomForestClassifier` se entrenó dentro del contenedor MLflow sobre una muestra estratificada de 25.000 registros de train. Se compararon cuatro configuraciones mediante tres folds, usando F1 macro como criterio principal. Los mejores parámetros fueron `n_estimators=120`, `max_depth=18`, `min_samples_leaf=2` y `max_features='sqrt'`, con `class_weight='balanced_subsample'` y semilla 42. La búsqueda obtuvo F1 macro CV **0,451180** y balanced accuracy CV **0,477451**.
+Sobre la copia congelada quedan 279.503 registros aptos para modelar, que se dividen en 223.602 para entrenamiento y 55.901 para prueba. La búsqueda de hiperparámetros usa una muestra estratificada de 25.000 registros de entrenamiento, compara cuatro configuraciones con tres folds y elige por F1 macro. La mejor combinación fue `n_estimators=120`, `max_depth=18`, `min_samples_leaf=2` y `max_features='sqrt'`, con `class_weight='balanced_subsample'`. En validación cruzada obtuvo un F1 macro de 0,4512 y una balanced accuracy de 0,4775.
 
-La evaluación independiente del modelo persistido sobre los **55.901 registros de test reservado** registró:
+El conjunto de prueba no participó de la búsqueda. Evaluado una sola vez sobre esos 55.901 registros, el modelo dio:
 
-| Métrica | Resultado MLOps |
+| Métrica | Valor |
 |---|---:|
-| F1 macro | **0,460111** |
-| Balanced accuracy | **0,492034** |
-| Accuracy | **0,477487** |
-| F1 VIOLATION | 0,387449 |
-| F1 MISDEMEANOR | 0,548013 |
-| F1 FELONY | 0,444871 |
+| F1 macro | 0,4601 |
+| Balanced accuracy | 0,4920 |
+| Accuracy | 0,4775 |
+| F1 VIOLATION | 0,3874 |
+| F1 MISDEMEANOR | 0,5480 |
+| F1 FELONY | 0,4449 |
 
-La matriz de confusión y el reporte de clasificación se guardaron como artefactos JSON en MinIO. El modelo presenta limitaciones predictivas; en especial, la precisión de VIOLATION (0,296653) y el recall de FELONY (0,447588). Se mantuvo reservado el test durante la búsqueda, y las métricas de test no se utilizan para elegir una nueva configuración.
+El reporte de clasificación y la matriz de confusión quedan guardados como artefactos en MinIO. Las clases más difíciles siguen siendo VIOLATION, con una precisión de 0,2967, y FELONY, con un recall de 0,4476.
 
-Identificadores de trazabilidad:
+Estos números no son directamente comparables con los del TP I. El modelo nuevo se ajustó con 25.000 observaciones y no con todo el conjunto de entrenamiento, y la copia del CSV no es idéntica byte a byte a la usada en la notebook (su huella SHA-256 registrada es `d3ea370e2866443e738b22dbfb4983f73b48f7ff288a3e665ed33c6c3900dd1b`). También hay una diferencia de ocho registros modelables entre ambas ejecuciones que todavía no se explicó con una comparación fila a fila.
 
-- Experimento: `NYPD-RandomForest-entrenamiento` (ID 2).
-- Run de entrenamiento ampliado: `996968d1706c42c29c8217cf9965d965`.
-- Logged Model: `m-ac43771116e3439ea0ad758bf04e64d5`, modelo `pipeline_random_forest`, etapas `prep` y `model`.
-- Run de evaluación test: `adea305df44a4d8e89cd6f18c32a5174`.
-- Artefactos: `classification_report_test.json` y `confusion_matrix_test.json`.
+La primera corrida de referencia quedó registrada en el experimento `NYPD-RandomForest-entrenamiento`, con el run de entrenamiento `996968d1706c42c29c8217cf9965d965`, el modelo `m-ac43771116e3439ea0ad758bf04e64d5` y el run de evaluación `adea305df44a4d8e89cd6f18c32a5174`. Esos identificadores existen solo en el entorno donde se generaron; en una instalación nueva el modelo se vuelve a entrenar con la misma configuración.
 
-El objeto es un **Logged Model** de MLflow 3; no se documentó su publicación como versión en el Model Registry.
+La integración se verificó en un entorno levantado desde cero el 05/12/2026. La corrida de referencia se reprodujo con los mismos valores al sexto decimal y quedó publicada en el Model Registry como la versión 4 del modelo `nypd_law_cat_random_forest`, con alias `champion`, a partir del run de entrenamiento `95406785b48c4336a4de3da26473b30b`. Que las métricas coincidan exactamente con las de la primera corrida MLOps muestra que el pipeline vuelve a generar el mismo modelo en una instalación nueva. La comparación con la notebook del TP I sigue sujeta a las diferencias explicadas más arriba.
 
-## 4. Objetivos del trabajo de MLOps
-
-El alcance previsto es:
-
-1. **Reproducibilidad:** separar la lógica de procesamiento y entrenamiento de la notebook y fijar dependencias, semillas, configuración y versión de los datos.
-2. **Contenedorización:** ejecutar los servicios mediante Docker y Docker Compose.
-3. **Orquestación:** crear al menos un DAG de Apache Airflow que automatice un flujo de validación de datos, preprocesamiento, entrenamiento y evaluación.
-4. **Seguimiento de experimentos:** utilizar MLflow para registrar parámetros, métricas, configuraciones y artefactos.
-5. **Búsqueda de hiperparámetros:** comparar ejecuciones y registrar los resultados en MLflow, sin usar el conjunto de test para elegir el modelo.
-6. **Gestión del modelo:** conservar el pipeline completo, sus metadatos y la versión seleccionada.
-7. **Servicio de predicción:** publicar una API REST con FastAPI para inferencia sobre nuevos registros.
-8. **Validación integral:** probar el recorrido completo desde los datos hasta la respuesta de la API.
-
-## 5. Arquitectura propuesta
-
-### Flujo implementado y flujo pendiente
-
-La secuencia **comprobada** comprende snapshot CSV local → limpieza determinística → separación train/test → búsqueda Random Forest sobre train → registro del pipeline en MLflow → evaluación sobre test reservado → reportes de test en MinIO. La persistencia del modelo y el acceso a los scripts por montajes Docker también fueron verificados tras recrear el contenedor.
-
-La orquestación desde un DAG y el consumo del modelo desde FastAPI son etapas de integración **pendientes de validación**, no resultados inferidos de las pruebas de MLflow. El diagrama siguiente representa el objetivo completo y debe leerse junto con esta distinción.
-
-La arquitectura siguiente describe el **flujo objetivo de integración**. Docker, MLflow, PostgreSQL y MinIO ya se verificaron; la ejecución controlada del DAG y las predicciones reales desde FastAPI siguen pendientes.
+## Arquitectura
 
 ```mermaid
 flowchart TD
-    D["Snapshot NYPD 2026 Q2"] --> A["Apache Airflow<br/>DAG de entrenamiento"]
-    A --> P["Validación y preprocesamiento"]
-    P --> T["Entrenamiento y evaluación"]
-    T --> M["MLflow<br/>métricas, parámetros y modelo"]
-    M --> S["Almacenamiento de artefactos<br/>MinIO"]
-    M --> API["FastAPI<br/>carga del modelo aprobado"]
-    API --> C["Cliente REST<br/>predicciones"]
-    DB[("PostgreSQL<br/>metadatos")] --- A
+    D["Snapshot NYPD 2026 Q2"] --> A["Apache Airflow"]
+    A --> P["Validación del snapshot"]
+    P --> T["Búsqueda de hiperparámetros y evaluación"]
+    T --> M["MLflow: métricas, parámetros y modelo"]
+    M --> S["MinIO: artefactos"]
+    M --> API["FastAPI: carga del modelo vigente"]
+    API --> C["Cliente REST"]
+    DB[("PostgreSQL")] --- A
     DB --- M
 ```
 
-Se utilizará **Docker Compose** para coordinar los contenedores. La distribución de responsabilidades prevista es:
-
 | Componente | Función |
 |---|---|
-| Docker / Docker Compose | Empaquetado y ejecución de los servicios |
-| Apache Airflow | Orquestación del pipeline |
-| MLflow | Seguimiento de experimentos y gestión del modelo |
-| MinIO | Almacenamiento de artefactos |
-| PostgreSQL | Persistencia de metadatos de servicios |
-| FastAPI | Exposición del servicio de inferencia |
+| Docker Compose | Levanta y conecta todos los servicios |
+| Apache Airflow | Orquesta la validación de datos y el entrenamiento |
+| MLflow | Registra experimentos y versiona el modelo |
+| MinIO | Guarda los artefactos de MLflow |
+| PostgreSQL | Guarda los metadatos de Airflow y MLflow |
+| FastAPI | Expone el modelo como servicio REST |
 | scikit-learn | Preprocesamiento, entrenamiento y predicción |
 
-La arquitectura podrá ajustarse durante la implementación para reutilizar el entorno de referencia de la cátedra.
-
-## 6. Organización del repositorio y componentes comprobados
-
-La siguiente estructura representa la propuesta inicial; los archivos reales del componente MLflow se encuentran en `amq2-service-ml/mlflow_work/` y están documentados debajo:
+## Organización del repositorio
 
 ```text
 .
 ├── README.md
-├── .gitignore
-├── .env.example
-├── docker-compose.yml
-├── data/
-│   └── README.md                 # origen y versión del dataset
-├── notebooks/
-│   └── tp_aprendizaje_maquina_I.ipynb
-├── src/
-│   ├── data/                     # carga y validación
-│   ├── features/                 # transformaciones
-│   ├── training/                 # entrenamiento y evaluación
-│   └── inference/                # carga del modelo y predicciones
-├── dags/                         # DAG de Airflow
-├── api/                          # aplicación FastAPI
-├── tests/                        # pruebas automáticas
-└── docs/                         # decisiones y evidencias
+├── data/README.md                      descarga y procedencia del snapshot
+├── notebooks/                          notebook del TP de Aprendizaje de Máquina I
+└── amq2-service-ml/                    entorno basado en la plantilla de la cátedra
+    ├── docker-compose.yaml
+    ├── datasets/                       snapshot comprimido (no se versiona)
+    ├── airflow/dags/                   DAG de validación y DAG de entrenamiento
+    ├── dockerfiles/                    imágenes de cada servicio, incluida la API
+    ├── mlflow_work/                    limpieza, transformador, entrenamiento y evaluación
+    ├── scripts/                        prueba completa del sistema
+    └── tests/                          pruebas unitarias de la API
 ```
 
-**Realizado:** se extrajeron `nypd_features.py`, `train_nypd.py` y `evaluate_nypd.py`, y el pipeline guardado conserva el transformador personalizado. Se incorporó `docker-compose.mlflow-work.yaml` como override opcional con montajes de solo lectura para scripts y CSV, validados tras recrear MLflow. La entrada de inferencia requiere las 15 variables preparadas, tal como precisa `mlflow_work/CONTRATO_INFERENCIA.md`.
+## Guía para la revisión
 
-**Pendiente de integración:** montar el acceso correspondiente en el entorno real de Airflow, implementar la predicción desde FastAPI y verificar el recorrido completo.
+Para revisar el trabajo desde cero alcanza con seguir estos pasos en orden. Cada uno remite a la sección donde está el detalle.
 
-El dataset completo y los artefactos de entrenamiento no se incorporarán automáticamente a Git: primero se evaluarán su tamaño, su licencia, la trazabilidad y el mecanismo de almacenamiento más apropiado. Nunca deberán versionarse contraseñas ni archivos `.env` con credenciales.
+1. Clonar el repositorio: `git clone https://github.com/chelseedark/CEIA-MLOps.git`.
+2. Descargar `NYPD_Complaint_Data_Current_2026_Q2.zip` desde el enlace de [data/README.md](data/README.md) y copiarlo, sin descomprimir, en `amq2-service-ml/datasets/`.
+3. Levantar el entorno como se indica en "Puesta en marcha" y esperar a que `docker compose ps` muestre todos los servicios como healthy. La primera vez se construyen las imágenes y eso lleva varios minutos.
+4. Ejecutar en Airflow el DAG `nypd_pipeline_entrenamiento`. En un entorno nuevo la API arranca sin modelo y responde 503 hasta que este DAG publica la primera versión. Con la configuración por defecto la corrida tarda unos pocos minutos.
+5. Revisar los resultados en MLflow, probar la API y correr las pruebas, según las secciones "Revisión en MLflow", "Uso de la API" y "Pruebas".
 
-## 7. Flujo de funcionamiento esperado
+El script `scripts/prueba_e2e.py` hace los pasos 4 y 5 de forma automática, por si se prefiere no recorrer las interfaces.
 
-**Entrenamiento:** carga y verificación del snapshot → limpieza determinística → partición y preprocesamiento sin fuga de información → experimentos y búsqueda de hiperparámetros → evaluación → registro y selección del modelo.
+## Puesta en marcha
 
-**Inferencia:** solicitud JSON → validación de los campos de entrada → generación de variables derivadas → ejecución del pipeline guardado → devolución de la clase predicha y, cuando corresponda, las probabilidades por clase.
+Hace falta Docker con al menos 4 GB de memoria disponibles y el snapshot `NYPD_Complaint_Data_Current_2026_Q2.zip` colocado sin descomprimir en `amq2-service-ml/datasets/`. En Linux conviene poner en `AIRFLOW_UID` del archivo `.env` el resultado de `id -u`, para que Airflow no deje sus carpetas a nombre de root.
 
-La API incluirá, como mínimo, endpoints de comprobación de estado y predicción. Sus contratos JSON y comandos de ejecución se documentarán **una vez implementados y probados**.
+Desde `amq2-service-ml/`, todo el entorno se levanta con un único comando:
 
-## 8. Avance del proyecto y reproducibilidad
+```bash
+docker compose --profile all up -d --build
+```
 
-- [x] Dataset y características del problema provenientes del TP I identificados.
-- [x] CSV local congelado para la ejecución MLOps y huella SHA-256 comprobada.
-- [x] Código de limpieza, transformador y entrenamiento extraído a Python.
-- [x] Docker Compose iniciado, servicios verificados y montajes locales probados.
-- [x] Búsqueda de hiperparámetros registrada en MLflow, con cuatro candidatos y tres folds.
-- [x] Pipeline guardado, recuperado desde MLflow y usado en inferencia.
-- [x] Evaluación en test reservado registrada y reportes guardados en MinIO.
-- [x] Comprobación de persistencia tras recrear el contenedor y preflight sin entrenamiento.
-- [x] Contratos y guías para FastAPI y Airflow versionados.
-- [ ] Explicación verificada de la diferencia entre los snapshots/salidas del TP I y MLOps.
-- [ ] DAG de Airflow ejecutado correctamente (Federico).
-- [ ] API REST de predicción probada con entradas reales (Julián).
-- [ ] Prueba integral de entrenamiento orquestado e inferencia por API (equipo).
+Una vez que los servicios están en estado healthy se puede acceder a Airflow en http://localhost:8080 (usuario y contraseña `airflow`), a MLflow en http://localhost:5001, a la consola de MinIO en http://localhost:9001 y a la documentación de la API en http://localhost:8800/docs.
 
-### Procedimiento de reproducción local comprobado
+El DAG `nypd_validacion_mlflow` verifica la huella, el esquema y las etiquetas del snapshot y comprueba que exista una versión del modelo publicada como champion. El DAG `nypd_pipeline_entrenamiento` corre el recorrido completo (validación, entrenamiento, evaluación, registro y recarga de la API) y solo arranca si se lo dispara a mano con la confirmación explícita, para evitar corridas largas por accidente.
 
-Desde `amq2-service-ml`, con Docker Desktop en funcionamiento y el CSV
-local en `datasets/`:
+En la interfaz de Airflow los DAGs aparecen pausados, así que primero hay que activar `nypd_pipeline_entrenamiento` con su interruptor. Después se presiona Trigger, se abre Advanced Options y en el campo Configuration JSON se escribe `{"confirmar_entrenamiento": true}`. Si se dispara sin esa configuración, la primera tarea falla a propósito con un mensaje que explica lo que falta y las demás quedan como upstream_failed. El DAG `nypd_validacion_mlflow` no necesita configuración y conviene correrlo después del entrenamiento, cuando ya hay un modelo publicado.
+
+Por línea de comandos:
+
+```bash
+docker compose exec airflow-scheduler airflow dags unpause nypd_pipeline_entrenamiento
+docker compose exec airflow-scheduler airflow dags trigger nypd_pipeline_entrenamiento \
+  --conf '{"confirmar_entrenamiento": true, "sample_size": 25000, "n_iter": 4, "cv_folds": 3, "promover": true}'
+```
+
+Los valores por defecto del DAG ya reproducen la corrida de referencia (25000 registros, cuatro configuraciones y tres folds). El parámetro `promover` decide si la versión nueva reemplaza al champion; si se omite, la versión queda como challenger. Al terminar, en MLflow se ve el run de búsqueda con sus runs hijos, el run de evaluación y la versión registrada con su alias.
+
+Para apagar los servicios sin perder datos se usa `docker compose --profile all down`. Agregar `-v` borra los volúmenes y con ellos los experimentos y el modelo.
+
+## Revisión en MLflow
+
+En la interfaz de MLflow hay que elegir el modo Model training, arriba a la izquierda; en el modo GenAI no aparece el registro de modelos. En Model registry, `nypd_law_cat_random_forest` lista las versiones publicadas con sus alias (champion es la que sirve la API y challenger la última sin promover) y cada versión guarda en sus tags las métricas de validación cruzada y de test. En Experiments, `NYPD-RandomForest-entrenamiento` tiene un run por cada búsqueda de hiperparámetros, que se despliega para ver sus candidatos, y a su lado el run `evaluacion_test_...` con las métricas de test y, en Artifacts, el reporte de clasificación y la matriz de confusión.
+
+## Uso de la API
+
+La API sirve el modelo publicado con el alias champion. Los campos de entrada usan los nombres de columna del dataset. Una petición de ejemplo:
+
+```bash
+curl -X POST http://localhost:8800/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"CMPLNT_FR_DT":"03/02/2026","CMPLNT_FR_TM":"00:08:00","RPT_DT":"03/02/2026","LATITUDE":40.526814,"LONGITUDE":-74.177565,"CRM_ATPT_CPTD_CD":"COMPLETED","LOC_OF_OCCUR_DESC":"FRONT OF","PREM_TYP_DESC":"RESIDENCE-HOUSE","JURIS_DESC":"N.Y. POLICE DEPT"}'
+```
+
+La respuesta obtenida con el modelo de referencia:
+
+```json
+{"predicted_class":"VIOLATION","probabilities":{"FELONY":0.2492,"MISDEMEANOR":0.2287,"VIOLATION":0.5221},"model_name":"nypd_law_cat_random_forest","model_version":"4"}
+```
+
+En Windows, desde PowerShell, la misma petición es:
 
 ```powershell
-docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all config --quiet
-docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all up -d mlflow
-docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec mlflow python -u /workspace/mlflow_work/preflight_airflow.py
+$body = '{"CMPLNT_FR_DT":"03/02/2026","CMPLNT_FR_TM":"00:08:00","RPT_DT":"03/02/2026","LATITUDE":40.526814,"LONGITUDE":-74.177565,"CRM_ATPT_CPTD_CD":"COMPLETED","LOC_OF_OCCUR_DESC":"FRONT OF","PREM_TYP_DESC":"RESIDENCE-HOUSE","JURIS_DESC":"N.Y. POLICE DEPT"}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8800/predict -ContentType 'application/json' -Body $body
 ```
 
-El preflight comprueba scripts, dataset, dependencias esenciales y HTTP 200
-del servidor de tracking, **sin entrenar ni crear runs**. La copia local del
-CSV no se publica en GitHub; los montajes son de solo lectura.
+También se puede probar cada endpoint desde http://localhost:8800/docs: se abre el endpoint, se presiona Try it out, se edita el ejemplo si hace falta y se presiona Execute.
 
-Un nuevo entrenamiento, si fuera necesario y con decisión explícita del
-equipo, se ejecutaría con:
+Los puntos `GET /health` y `GET /model` informan si hay modelo cargado, su versión, sus métricas y los runs de los que salió. `POST /predict/batch` acepta hasta 1000 registros por petición. Si algún campo obligatorio queda inválido tras la limpieza, la API responde 422 indicando cuál es. `HOUSING_PSA` y `TRANSIT_DISTRICT` se pueden mandar como número o como texto; la API los lleva al formato que vio el modelo durante el entrenamiento. La documentación interactiva está en http://localhost:8800/docs.
 
-```powershell
-docker compose -f docker-compose.yaml -f docker-compose.mlflow-work.yaml --profile all exec -e NYPD_SAMPLE_SIZE=25000 -e NYPD_N_ITER=4 -e NYPD_CV_FOLDS=3 mlflow python -u /workspace/mlflow_work/train_nypd.py
+`POST /model/reload` hace que la API vuelva a cargar la versión publicada como champion. Lo llama el DAG de entrenamiento al terminar. No pide autenticación, algo aceptable en este entorno local pero que habría que resolver antes de exponer la API en otro lado.
+
+## Pruebas
+
+Las pruebas unitarias de la API usan un modelo falso, así que no dependen de que haya un modelo publicado. Se corren desde `amq2-service-ml/` con el entorno levantado:
+
+```bash
+docker compose exec -T fastapi python -m pytest -q /workspace/tests
 ```
 
-Este último comando **crea una ejecución nueva** y no debe utilizarse como
-simple prueba de infraestructura. Para acceder desde otros contenedores,
-la URI interna de MLflow es `http://mlflow:5000`; para el navegador local,
-el entorno expone `http://localhost:5001`. Los resultados del modelo
-anterior persisten en PostgreSQL y MinIO y fueron recuperados tras la
-recreación del contenedor.
+La prueba completa `scripts/prueba_e2e.py` dispara los dos DAGs, sigue cada corrida hasta que termina, consulta la API y envía a `/predict/batch` 200 filas del conjunto de test con sus campos crudos para comparar la respuesta con la del modelo. Usa solo la librería estándar de Python y se corre desde `amq2-service-ml/`:
 
-### Documentación técnica complementaria
+```bash
+python3 scripts/prueba_e2e.py
+```
 
-- [Contrato de inferencia FastAPI](amq2-service-ml/mlflow_work/CONTRATO_INFERENCIA.md).
-- [Integración con Airflow](amq2-service-ml/mlflow_work/INTEGRACION_AIRFLOW.md).
-- [Montajes y comandos Docker](amq2-service-ml/mlflow_work/INTEGRACION_DOCKER.md).
-- [Cierre técnico de MLflow: flujo, resultados y limitaciones](amq2-service-ml/mlflow_work/CIERRE_TECNICO_MLFLOW.md).
-- [Control de cierre y limitaciones](amq2-service-ml/mlflow_work/CONTROL_CIERRE.md).
+En Windows el comando es `python` en lugar de `python3`. Sin opciones entrena con una configuración reducida para terminar rápido; `--referencia` repite la corrida de referencia y compara sus métricas con las documentadas, y `--sin-entrenar` no entrena y trabaja con el modelo ya publicado. Si todo está bien, termina con `PRUEBA COMPLETA OK`.
 
-## 9. Consideraciones y limitaciones
+## Estado del trabajo
 
-El modelo aprende asociaciones entre el contexto de la denuncia y la clasificación legal registrada. Sus predicciones pueden ser incorrectas y no reemplazan un análisis jurídico o una evaluación humana.
+Al 05/12/2026 el recorrido completo está verificado. El stack levanta con un único comando. El DAG `nypd_pipeline_entrenamiento` valida el snapshot, entrena, evalúa sobre el test reservado, registra el modelo en MLflow y recarga la API. FastAPI sirve las predicciones desde el alias champion. La corrida de referencia se reprodujo con los mismos valores que la primera ejecución (F1 macro 0,451180 en validación cruzada y 0,460111 en test) en un entorno levantado desde cero.
 
-El rendimiento publicado en Aprendizaje de Máquina I no debe generalizarse sin más a períodos posteriores: el conjunto original proviene de un recorte temporal concreto, el recurso fuente cambia con el tiempo y la validación aleatoria no equivale a validación temporal. La copia de MLOps tiene una huella SHA-256 distinta de la registrada en la salida de la notebook anterior. Además, la evaluación MLOps corresponde al modelo entrenado sobre 25.000 observaciones y no constituye una réplica exacta de todos los pasos de selección, parsimonia y ajuste final del TP I. Se procurará conservar el test como instancia de evaluación final y evitar la filtración de información durante cada etapa del pipeline.
+El DAG `nypd_validacion_mlflow` cumple el requisito mínimo de Airflow. Se ejecutó el 05/12/2026 y comprobó la integridad del snapshot y la existencia del modelo publicado.
 
-## 10. Referencias
+Las 17 pruebas unitarias de la API pasan. En la prueba completa, las predicciones y probabilidades de la API coincidieron en las 200 filas de test con las del modelo aplicado a esas mismas filas preparadas como en el entrenamiento, lo que muestra que la API prepara los datos igual que el pipeline.
 
-- NYPD / NYC Open Data. **NYPD Complaint Data Current (Year To Date)**: https://data.cityofnewyork.us/Public-Safety/NYPD-Complaint-Data-Current-Year-To-Date-/5uac-w243
-- Yanez Flores, C. M. y Corominas, M. C. (2026). *Clasificación multiclase de la severidad legal de denuncias del NYPD*. Trabajo práctico final de Aprendizaje de Máquina I, FIUBA.
-- Repositorio de la cátedra, **Aprendizaje de Máquina II**: https://github.com/FIUBA-Posgrado-Inteligencia-Artificial/aprendizaje_maquina_II
+## Limitaciones
+
+El modelo aprende asociaciones entre el contexto de una denuncia y la categoría legal registrada. Sus predicciones se equivocan con frecuencia y no reemplazan un análisis jurídico ni una evaluación humana.
+
+Los datos corresponden a un semestre concreto y la validación fue aleatoria, no temporal, por lo que el rendimiento no tiene por qué mantenerse en períodos posteriores. Además, la corrida MLOps no replica exactamente todos los pasos de selección y ajuste final del TP I.
+
+## Referencias
+
+- NYPD y NYC Open Data. NYPD Complaint Data Current (Year To Date). https://data.cityofnewyork.us/Public-Safety/NYPD-Complaint-Data-Current-Year-To-Date-/5uac-w243
+- Yanez Flores, C. M. y Corominas, M. C. (2026). Clasificación multiclase de la severidad legal de denuncias del NYPD. Trabajo práctico final de Aprendizaje de Máquina I, FIUBA.
+- Repositorio de la cátedra de Aprendizaje de Máquina II. https://github.com/FIUBA-Posgrado-Inteligencia-Artificial/aprendizaje_maquina_II
 - scikit-learn: https://scikit-learn.org/stable/
 - Apache Airflow: https://airflow.apache.org/
 - MLflow: https://mlflow.org/
 - FastAPI: https://fastapi.tiangolo.com/
-
----
-
-*Documento actualizado con las evidencias verificadas del componente MLflow. Los estados de Airflow, FastAPI y la validación integral deberán revisarse cuando el equipo aporte pruebas.*
