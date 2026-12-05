@@ -48,12 +48,21 @@ x-airflow-common: &airflow-common
     AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_ACCESS_KEY:-minio123}
     AWS_ENDPOINT_URL_S3: http://s3:9000
     MLFLOW_S3_ENDPOINT_URL: http://s3:9000
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    NYPD_WORK_DIR: /workspace/mlflow_work
+    NYPD_DATASET: /workspace/datasets/NYPD_Complaint_Data_Current_2026_Q2.zip
+    NYPD_DATASET_MEMBER: NYPD_Complaint_Data_Current_2026_Q2.csv
+    NYPD_DATA_SHA256: 3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF
+    NYPD_MODEL_NAME: nypd_law_cat_random_forest
+    NYPD_API_URL: http://fastapi:8800
   volumes:
     - ${AIRFLOW_PROJ_DIR:-./airflow}/dags:/opt/airflow/dags
     - ${AIRFLOW_PROJ_DIR:-./airflow}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-./airflow}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-./airflow}/plugins:/opt/airflow/plugins
     - ${AIRFLOW_PROJ_DIR:-./airflow}/secrets:/opt/secrets
+    - ./mlflow_work:/workspace/mlflow_work:ro
+    - ./datasets:/workspace/datasets:ro
   networks:
     - frontend
     - backend
@@ -169,11 +178,17 @@ services:
     networks:
       - frontend
       - backend
+    volumes:
+      - ./mlflow_work:/workspace/mlflow_work:ro
+      - ./datasets:/workspace/datasets:ro
     environment:
       - MLFLOW_SERVER_DISABLE_SECURITY_MIDDLEWARE=true
       - AWS_ACCESS_KEY_ID=${MINIO_ACCESS_KEY:-minio}
       - AWS_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY:-minio123}
       - MLFLOW_S3_ENDPOINT_URL=http://s3:9000
+      - NYPD_DATASET=/workspace/datasets/NYPD_Complaint_Data_Current_2026_Q2.zip
+      - NYPD_DATASET_MEMBER=NYPD_Complaint_Data_Current_2026_Q2.csv
+      - MLFLOW_TRACKING_URI=http://localhost:5000
     command: >
       mlflow server 
       --backend-store-uri postgresql://${PG_USER:-airflow}:${PG_PASSWORD:-airflow}@postgres:5432/mlflow_db
@@ -203,11 +218,18 @@ services:
     networks:
       - frontend
       - backend
+    volumes:
+      - ./mlflow_work:/workspace/mlflow_work:ro
+      - ./tests:/workspace/tests:ro
     environment:
       - AWS_ACCESS_KEY_ID=${MINIO_ACCESS_KEY:-minio}
       - AWS_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY:-minio123}
       - MLFLOW_S3_ENDPOINT_URL=http://s3:9000
       - AWS_ENDPOINT_URL_S3=http://s3:9000
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - NYPD_MODEL_NAME=nypd_law_cat_random_forest
+      - NYPD_MODEL_ALIAS=champion
+      - PYTHONPATH=/workspace/mlflow_work
     command: >
       uvicorn app:app 
       --host 0.0.0.0

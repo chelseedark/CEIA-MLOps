@@ -15,7 +15,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.ensemble import RandomForestClassifier
 from nypd_features import limpieza_deterministica, NYPDFeatureTransformer
 
-DATASET = Path(os.getenv("NYPD_CSV", "/tmp/NYPD_Complaint_Data_Current_2026_Q2.csv"))
+DATASET = Path(os.getenv("NYPD_DATASET", "/workspace/datasets/NYPD_Complaint_Data_Current_2026_Q2.zip"))
 TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
 EXPERIMENTO = "NYPD-RandomForest-entrenamiento"
 SEMILLA = 42
@@ -38,6 +38,11 @@ CRITICAS = [TARGET, "LATITUDE", "LONGITUDE", "CMPLNT_FR_MONTH",
 
 
 def obtener_datos():
+    """Lee el snapshot, aplica la limpieza y devuelve predictores y target.
+
+    Aplica el mismo filtro temporal y la misma limpieza que la notebook del
+    TP de Aprendizaje de Máquina I, sin modificar la lógica de modelado.
+    """
     if not DATASET.exists():
         raise FileNotFoundError(f"Falta el dataset: {DATASET}")
     print("Leyendo dataset...", flush=True)
@@ -58,6 +63,11 @@ def obtener_datos():
 
 
 def ejecutar():
+    """Ejecuta la búsqueda de hiperparámetros y registra el resultado en MLflow.
+
+    El conjunto de test se reserva con el mismo split estratificado 80/20 y no
+    interviene en la búsqueda, que se ajusta solo sobre una muestra de train.
+    """
     x, y = obtener_datos()
     x_train, x_test, y_train, y_test = train_test_split(
         x, y, test_size=0.2, random_state=SEMILLA, stratify=y
@@ -93,8 +103,16 @@ def ejecutar():
     mlflow.set_experiment(EXPERIMENTO)
     nombre_run = f"random_forest_cv{N_FOLDS}_n{len(x_dev)}_iter{N_ITER}"
     with mlflow.start_run(run_name=nombre_run) as run:
-        mlflow.set_tags({"proyecto": "NYPD 2026 Q2", "tipo": "entrenamiento_real",
-                         "alcance": "busqueda_configurable", "validacion": "CV estratificada"})
+        etiquetas = {
+            "proyecto": "NYPD 2026 Q2",
+            "tipo": "entrenamiento_real",
+            "alcance": "busqueda_configurable",
+            "validacion": "CV estratificada",
+        }
+        sha = os.getenv("NYPD_DATA_SHA256", "").strip()
+        if sha:
+            etiquetas["dataset_sha256"] = sha
+        mlflow.set_tags(etiquetas)
         mlflow.log_params({
             "seed": SEMILLA, "train_total": len(x_train), "test_reservado": len(x_test),
             "muestra_cv": len(x_dev), "cv_folds": N_FOLDS, "n_iter": N_ITER,

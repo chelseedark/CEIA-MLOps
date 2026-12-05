@@ -1,129 +1,124 @@
-"""DAG de validación reproducible del snapshot NYPD y del modelo en MLflow.
+"""DAG de validación del snapshot NYPD y del modelo publicado en MLflow.
 
-Requisito mínimo de Airflow del TP: una tarea de validación/ETL orquestada.
-No reentrena, no evalúa el test y no modifica el modelo registrado.
-
-Probado conceptualmente para Airflow 3 / CeleryExecutor; validar en Docker
-antes de marcar como ejecutado.
+Requisito mínimo de Airflow del TP. No reentrena, no evalúa el test y no
+modifica el modelo registrado. Comprueba la integridad del snapshot y que
+exista una versión del modelo con el alias champion cuyo run de origen haya
+terminado correctamente.
 """
 from __future__ import annotations
 
 from datetime import datetime
-import csv
-import hashlib
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 from airflow.sdk import dag, task
 
-EXPECTED_COLUMNS = {
-    "RPT_DT", "CMPLNT_FR_DT", "CMPLNT_FR_TM", "LAW_CAT_CD",
-    "LATITUDE", "LONGITUDE",
-}
-EXPECTED_LABELS = {"VIOLATION", "MISDEMEANOR", "FELONY"}
-DEFAULT_CSV = "/workspace/datasets/NYPD_Complaint_Data_Current_2026_Q2.csv"
-DEFAULT_SHA256 = "3B4C4B6773BDC8F6C9909C2CCEC5319C012CEE658F62A06B5871B9089B6592DF"
-DEFAULT_RUN_ID = "996968d1706c42c29c8217cf9965d965"
-DEFAULT_MODEL_ID = "m-ac43771116e3439ea0ad758bf04e64d5"
+WORK_DIR = Path("/workspace/mlflow_work")
+
+
+def _ejecutar_script(script: str, env: dict[str, str]) -> str:
+    """Ejecuta un script con el Python del worker y propaga errores a Airflow."""
+    path = WORK_DIR / script
+    if not path.is_file():
+        raise FileNotFoundError(f"Falta el script en el worker: {path}")
+    salida: list[str] = []
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(path)],
+        cwd=str(WORK_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        text = line.rstrip("\n")
+        print(text, flush=True)
+        salida.append(text)
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"{script} terminó con código de error {rc}")
+    return "\n".join(salida)
 
 
 @dag(
     dag_id="nypd_validacion_mlflow",
-    description="Auditoría de snapshot y disponibilidad del Logged Model NYPD",
-    schedule=None,  # Solo ejecución manual: evita consumir recursos sin control.
+    description="Auditoría del snapshot y de la disponibilidad del modelo NYPD",
+    schedule=None,
     start_date=datetime(2026, 11, 1),
     catchup=False,
     max_active_runs=1,
     tags=["CEIA", "NYPD", "MLflow", "validacion"],
+    doc_md="""
+## Qué hace este DAG
+
+Verifica que el snapshot comprimido siga siendo el documentado (huella,
+esquema, filas y etiquetas) y que exista una versión del modelo con el alias
+champion cuyo run de entrenamiento terminó correctamente. No entrena ni
+modifica nada.
+""",
 )
 def nypd_validacion_mlflow():
-    @task
+    @task(
+        doc_md="Comprueba la integridad del snapshot comprimido con validar_snapshot.py.",
+    )
     def verificar_snapshot() -> dict:
-        archivo = Path(os.getenv("NYPD_CSV", DEFAULT_CSV))
-        if not archivo.is_file():
-            raise FileNotFoundError(
-                f"CSV no encontrado en el worker: {archivo}. "
-                "Revisar el montaje del override Airflow."
-            )
-        sha = hashlib.sha256()
-        with archivo.open("rb") as f:
-            for bloque in iter(lambda: f.read(1024 * 1024), b""):
-                sha.update(bloque)
-        actual = sha.hexdigest().upper()
-        esperado = os.getenv("NYPD_DATA_SHA256", DEFAULT_SHA256).upper()
-        if actual != esperado:
-            raise ValueError(
-                f"SHA-256 diferente del snapshot documentado: {actual} "
-                f"(esperado {esperado}). No continuar con datos distintos."
-            )
+        """Valida el snapshot sin descomprimirlo a disco."""
+        env = os.environ.copy()
+        env["NYPD_WORK_DIR"] = str(WORK_DIR)
+        _ejecutar_script("validar_snapshot.py", env)
+        return {"snapshot": "ok"}
 
-        # La lectura CSV solo cuenta registros y valida esquema/etiquetas.
-        # No ejecuta preprocesamiento ni utiliza el conjunto de test.
-        with archivo.open("r", encoding="utf-8-sig", newline="") as f:
-            lector = csv.DictReader(f)
-            columnas = {c.strip().upper() for c in (lector.fieldnames or [])}
-            faltantes = EXPECTED_COLUMNS - columnas
-            if faltantes:
-                raise ValueError(f"Columnas esenciales ausentes: {sorted(faltantes)}")
-            target_col = next(c for c in lector.fieldnames if c.strip().upper() == "LAW_CAT_CD")
-            total, etiquetas = 0, {}
-            for fila in lector:
-                total += 1
-                k = (fila.get(target_col) or "").strip().upper()
-                etiquetas[k] = etiquetas.get(k, 0) + 1
-
-        if total != 279513:
-            raise ValueError(
-                f"El snapshot contiene {total} registros; la copia "
-                "documentada contenía 279513."
-            )
-        inesperadas = set(etiquetas) - EXPECTED_LABELS
-        if inesperadas:
-            raise ValueError(f"Valores LAW_CAT_CD inesperados: {sorted(inesperadas)}")
-        resultado = {
-            "archivo": archivo.name,
-            "filas": total,
-            "sha256": actual,
-            "categorias": etiquetas,
-        }
-        print("Snapshot validado:", resultado)
-        return resultado
-
-    @task
+    @task(
+        doc_md="Verifica que exista champion y que su run de origen haya terminado.",
+    )
     def verificar_modelo() -> dict:
+        """Comprueba la versión champion y el estado de su run de entrenamiento."""
         import mlflow
+        from mlflow.exceptions import MlflowException
+        from mlflow.tracking import MlflowClient
 
         uri = os.getenv("MLFLOW_TRACKING_URI", "http://mlflow:5000")
-        run_id = os.getenv("NYPD_TRAIN_RUN_ID", DEFAULT_RUN_ID)
-        model_id = os.getenv("NYPD_MODEL_ID", DEFAULT_MODEL_ID)
+        nombre = os.getenv("NYPD_MODEL_NAME", "nypd_law_cat_random_forest")
         mlflow.set_tracking_uri(uri)
+        client = MlflowClient()
 
+        try:
+            version = client.get_model_version_by_alias(nombre, "champion")
+        except MlflowException:
+            raise RuntimeError(
+                "No existe una versión con el alias champion. Correr primero "
+                "el DAG nypd_pipeline_entrenamiento para publicar un modelo."
+            )
+
+        run_id = version.run_id
+        if not run_id:
+            raise RuntimeError("La versión champion no tiene un run de origen.")
         run = mlflow.get_run(run_id)
         if run.info.status != "FINISHED":
             raise RuntimeError(
-                f"Run {run_id} no está terminado: {run.info.status}"
+                f"El run {run_id} del champion no terminó correctamente: "
+                f"{run.info.status}"
             )
-        modelo = mlflow.get_logged_model(model_id)
-        if modelo.source_run_id != run_id:
-            raise RuntimeError(
-                f"El Logged Model {model_id} no pertenece al run {run_id}"
-            )
+
         resultado = {
             "tracking_uri": uri,
+            "modelo": nombre,
+            "version": str(version.version),
             "run_id": run_id,
-            "model_id": model_id,
             "estado_run": run.info.status,
         }
-        print("MLflow validado:", resultado)
+        print("MLflow validado:", resultado, flush=True)
         return resultado
 
-    @task
+    @task(doc_md="Imprime el resumen de la validación.")
     def cierre(snapshot: dict, modelo: dict) -> None:
         print("VALIDACION NYPD COMPLETADA SIN ENTRENAMIENTO")
-        print("Registros:", snapshot["filas"])
-        print("SHA-256:", snapshot["sha256"])
-        print("Run de MLflow:", modelo["run_id"])
-        print("Logged Model:", modelo["model_id"])
+        print("Snapshot:", snapshot)
+        print("Modelo:", modelo)
 
     cierre(verificar_snapshot(), verificar_modelo())
 
