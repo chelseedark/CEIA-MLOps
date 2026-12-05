@@ -1,4 +1,4 @@
-"""Evaluación de test del modelo guardado por la búsqueda ampliada NYPD.
+"""Evaluación de test del modelo guardado por la búsqueda de hiperparámetros NYPD.
 
 El conjunto test es exactamente el mismo split estratificado que en train_nypd.py.
 No se ajustan hiperparámetros ni se entrena durante esta evaluación.
@@ -18,17 +18,21 @@ from sklearn.metrics import (
 )
 from train_nypd import obtener_datos, SEMILLA, CLASES, EXPERIMENTO, TRACKING_URI
 
-RUN_ENTRENAMIENTO = os.getenv(
-    "NYPD_TRAIN_RUN_ID", "996968d1706c42c29c8217cf9965d965"
-)
+RUN_ENTRENAMIENTO = os.getenv("NYPD_TRAIN_RUN_ID", "").strip()
 
 
-def main():
-    mlflow.set_tracking_uri(TRACKING_URI)
-
-    # Filtra por run para evitar evaluar accidentalmente el modelo de 6000 filas.
+def resolver_modelo():
+    """Busca el Logged Model de entrenamiento y devuelve su identificador."""
+    if not RUN_ENTRENAMIENTO:
+        raise RuntimeError(
+            "Falta NYPD_TRAIN_RUN_ID. La evaluación necesita el run de "
+            "entrenamiento del que salió el modelo."
+        )
+    experimento = mlflow.get_experiment_by_name(EXPERIMENTO)
+    if experimento is None:
+        raise RuntimeError(f"No existe el experimento {EXPERIMENTO}")
     modelos = mlflow.search_logged_models(
-        experiment_ids=["2"],
+        experiment_ids=[experimento.experiment_id],
         filter_string=f"source_run_id='{RUN_ENTRENAMIENTO}'",
         output_format="list",
     )
@@ -38,8 +42,15 @@ def main():
             f"Se esperaba un único modelo para el run {RUN_ENTRENAMIENTO}; "
             f"se encontraron {len(modelos)}."
         )
-    model_id = modelos[0].model_id
-    print("Modelo seleccionado:", model_id, flush=True)
+    return modelos[0].model_id
+
+
+def main():
+    """Carga el modelo del run indicado y lo evalúa sobre el conjunto de test."""
+    mlflow.set_tracking_uri(TRACKING_URI)
+
+    model_id = resolver_modelo()
+    print(f"Model ID: {model_id}", flush=True)
     modelo = mlflow.sklearn.load_model(f"models:/{model_id}")
 
     x, y = obtener_datos()
@@ -60,7 +71,8 @@ def main():
     matriz = confusion_matrix(y_test, pred, labels=CLASES)
 
     mlflow.set_experiment(EXPERIMENTO)
-    with mlflow.start_run(run_name="evaluacion_test_random_forest_cv3_n25000_iter4") as run:
+    nombre_run = f"evaluacion_test_{RUN_ENTRENAMIENTO[:8]}"
+    with mlflow.start_run(run_name=nombre_run) as run:
         mlflow.set_tags({
             "tipo": "evaluacion_test",
             "proyecto": "NYPD 2026 Q2",
@@ -80,7 +92,8 @@ def main():
             {"labels": CLASES, "matrix": matriz.tolist()},
             "confusion_matrix_test.json",
         )
-        print("Evaluación registrada. Run ID:", run.info.run_id, flush=True)
+        mlflow.log_metrics(metricas, model_id=model_id)
+        print(f"Eval Run ID: {run.info.run_id}", flush=True)
         for k, v in metricas.items():
             print(f"{k}: {v:.5f}", flush=True)
         print("Matriz de confusión (filas=reales, columnas=predichas):", flush=True)
