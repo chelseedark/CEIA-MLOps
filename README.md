@@ -200,7 +200,7 @@ También se puede probar cada endpoint desde http://localhost:8800/docs: se abre
 
 Los puntos `GET /health` y `GET /model` informan si hay modelo cargado, su versión, sus métricas y los runs de los que salió. `POST /predict/batch` acepta hasta 1000 registros por petición. Si algún campo obligatorio queda inválido tras la limpieza, la API responde 422 indicando cuál es. `HOUSING_PSA` y `TRANSIT_DISTRICT` se pueden mandar como número o como texto; la API los lleva al formato que vio el modelo durante el entrenamiento. La documentación interactiva está en http://localhost:8800/docs.
 
-`POST /model/reload` hace que la API vuelva a cargar la versión publicada como champion. Lo llama el DAG de entrenamiento al terminar. No pide autenticación: esta configuración es **exclusivamente para uso local de desarrollo**. No se deben exponer estos servicios, los puertos publicados ni las credenciales de ejemplo en redes externas sin incorporar autenticación, secretos propios y restricciones de acceso. Para limitar conexiones externas en el host de desarrollo se pueden configurar los puertos publicados de Docker exclusivamente sobre `127.0.0.1`.
+`POST /model/reload` hace que la API vuelva a cargar la versión publicada como champion. Lo llama el DAG de entrenamiento al terminar. No pide autenticación: esta configuración es **exclusivamente para uso local de desarrollo**. No se deben exponer estos servicios, los puertos publicados ni las credenciales de ejemplo en redes externas sin incorporar autenticación, secretos propios y restricciones de acceso. En la configuración actual de Docker Compose, los puertos publicados del host ya están restringidos a `127.0.0.1`; esto reduce la exposición en el laboratorio, pero no sustituye los controles de autenticación y autorización requeridos fuera de él.
 
 **Recuperación ante una promoción incompleta:** el registro del nuevo alias en MLflow ocurre antes de que Airflow solicite la recarga de FastAPI. Si esta última falla, el DAG informa `failed`, pero el alias `champion` podría apuntar ya a la versión nueva mientras la API mantiene en memoria la anterior. En tal caso se debe revisar tanto el alias en Model Registry como la versión que informa `GET /model`; una vez restablecida la conectividad, se puede repetir únicamente la recarga o, si corresponde, restaurar manualmente el alias anterior y volver a recargar. No debe suponerse que una tarea fallida revierte automáticamente el alias.
 
@@ -233,11 +233,28 @@ En Windows el comando es `python` en lugar de `python3`. Sin opciones entrena co
 
 ## Estado del trabajo
 
+### Verificación final del entorno local — 08/12/2026
+
+Como parte del cierre del **trabajo conjunto del equipo**, se realizaron comprobaciones adicionales después de integrar el código y los ajustes de documentación y red:
+
+- La configuración `docker compose --profile all config --quiet` se validó sin errores. Se ejecutó `docker compose --profile all up -d --build`; las imágenes se construyeron y los servicios se iniciaron.
+- La batería de FastAPI y disponibilidad terminó con **`51 passed, 21 warnings in 12.31s`**. Los avisos no impidieron superar las pruebas y corresponden a aspectos de compatibilidad futura de dependencias, no a fallas funcionales demostradas en esa ejecución.
+- Las pruebas de Airflow de recarga y tratamiento de errores terminaron con **`Ran 15 tests in 4.787s`** y **`OK`**. Se verificaron, en total, **66 de 66 casos automatizados aprobados**.
+- Inicialmente, `GET /health` devolvió `status: ok` y `model_loaded: false` porque el Model Registry de **esa instalación local** todavía no contenía el modelo registrado con el alias `champion`. Los experimentos y el Logged Model de referencia sí estaban disponibles.
+- Sin volver a entrenar, se registró el Logged Model **`m-ac43771116e3439ea0ad758bf04e64d5`** del run de referencia **`996968d1706c42c29c8217cf9965d965`** (`random_forest_cv3_n25000_iter4`) como `nypd_law_cat_random_forest`, **versión 1** de ese Model Registry. Se asignó el alias `champion` mediante el cliente de MLflow porque la interfaz web presentó un error al intentar gestionarlo.
+- La solicitud `POST /model/reload` respondió satisfactoriamente con el modelo `nypd_law_cat_random_forest`, alias `champion`, versión `1`. Luego `POST /predict` devolvió una predicción real **`VIOLATION`**, con probabilidades aproximadas de `VIOLATION: 0.5221`, `FELONY: 0.2492` y `MISDEMEANOR: 0.2287`.
+
+**Diferencia entre versiones:** la **versión 4** mencionada en la prueba integral del **05/12/2026** y la **versión 1** recuperada el **08/12/2026** pertenecen a **instalaciones distintas del registro de MLflow**. Esos números son locales a cada registro y, por sí solos, no significan que se hayan entrenado modelos diferentes. La recuperación manual del alias y del registro corresponde al **estado del servicio MLflow**, no a cambios de código que deban versionarse en Git.
+
+**Alcance:** estas últimas comprobaciones acreditan la configuración de Docker Compose, las 66 pruebas automatizadas, la recarga del modelo y una inferencia real con FastAPI. **No se repitió el DAG integral de entrenamiento ni el script `scripts/prueba_e2e.py` después de estos ajustes.** El recorrido completo de entrenamiento, evaluación, registro y publicación que se informa a continuación fue probado y documentado previamente, el **05/12/2026**.
+
+### Validación integral previa — 05/12/2026
+
 Al 05/12/2026 el recorrido completo está verificado. El stack levanta con un único comando. El DAG `nypd_pipeline_entrenamiento` valida el snapshot, entrena, evalúa sobre el test reservado, registra el modelo en MLflow y recarga la API. FastAPI sirve las predicciones desde el alias champion. La corrida de referencia se reprodujo con los mismos valores que la primera ejecución (F1 macro 0,451180 en validación cruzada y 0,460111 en test) en un entorno levantado desde cero.
 
 El DAG `nypd_validacion_mlflow` cumple el requisito mínimo de Airflow. Se ejecutó el 05/12/2026 y comprobó la integridad del snapshot y la existencia del modelo publicado.
 
-El repositorio contiene **66 casos de prueba definidos**: 38 casos de FastAPI, validaciones y preparación de entradas (`tests/test_api.py`, contando las parametrizaciones), 13 pruebas de disponibilidad, concurrencia y recuperación (`tests/test_disponibilidad.py`), y 15 pruebas de recarga y comportamiento del DAG (`airflow/tests/test_recargar_api.py`). **Este recuento describe los casos presentes en el código, no acredita por sí solo que hayan pasado en la última revisión**: se debe conservar la salida de pytest y unittest de la versión entregada. En la prueba integral documentada el 05/12/2026, las predicciones y probabilidades de la API coincidieron en 200 filas de test con las del modelo aplicado a esas mismas filas preparadas como en el entrenamiento.
+El repositorio contiene **66 casos de prueba definidos**: 38 casos de FastAPI, validaciones y preparación de entradas (`tests/test_api.py`, contando las parametrizaciones), 13 pruebas de disponibilidad, concurrencia y recuperación (`tests/test_disponibilidad.py`), y 15 pruebas de recarga y comportamiento del DAG (`airflow/tests/test_recargar_api.py`). **Los 66 casos se ejecutaron y aprobaron el 08/12/2026**, según los resultados de consola de las dos baterías; se recomienda conservar esas capturas como evidencia de la entrega. En la prueba integral documentada el 05/12/2026, las predicciones y probabilidades de la API coincidieron en 200 filas de test con las del modelo aplicado a esas mismas filas preparadas como en el entrenamiento.
 
 ## Seguridad del entorno de demostración
 
