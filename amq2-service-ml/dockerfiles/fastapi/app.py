@@ -1,13 +1,15 @@
 """API REST que sirve el modelo NYPD de clasificación de denuncias.
 
-La aplicación intenta cargar el modelo registrado en MLflow al arrancar. Si el
-modelo todavía no existe, la API levanta igual y responde 503 en los puntos de
-predicción hasta que se recargue con el endpoint de administración.
+Al arrancar, la aplicación carga en segundo plano el modelo registrado en
+MLflow, sin demorar el inicio. Mientras no haya modelo responde 503 en los
+puntos de predicción; si la carga falla, se reintenta sola cada cierto tiempo
+hasta lograrlo, y también puede forzarse con el endpoint de recarga.
 """
 from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 
 from schemas import (
     RegistroNYPD,
@@ -15,7 +17,7 @@ from schemas import (
     RespuestaPredict,
     RespuestaPredictBatch,
 )
-from model_service import ALIAS, NOMBRE, EstadoModelo
+from model_service import ALIAS, NOMBRE, EstadoModelo, RegistrosInvalidos
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -57,13 +59,14 @@ ETIQUETAS = [
 
 @asynccontextmanager
 async def lifespan(_app):
-    """Carga el modelo al arrancar y tolera que todavía no exista."""
-    try:
-        version = estado.cargar()
-        logger.info("Modelo %s@%s versión %s cargado.", NOMBRE, ALIAS, version)
-    except Exception as exc:
-        logger.warning("La API arrancó sin modelo: %s", exc)
+    """Inicia la carga del modelo en segundo plano y no espera a que termine.
+
+    La API empieza a responder enseguida; mientras no haya modelo, los puntos
+    de predicción devuelven 503 y la carga se reintenta sola si MLflow falla.
+    """
+    estado.iniciar_carga_en_segundo_plano()
     yield
+    estado.detener()
 
 
 app = FastAPI(
@@ -85,6 +88,21 @@ def _respuesta(prediccion, probabilidad, clases, version):
     )
 
 
+def _registros_invalidos(exc):
+    """Respuesta 422 con el resumen en `detail` y el detalle por registro.
+
+    `detail` sigue siendo un texto, como en el resto de los 422 de la API;
+    `errores` agrega el índice, los campos y el motivo de cada rechazo.
+    """
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": str(exc),
+            "errores": [e.model_dump() for e in exc.errores],
+        },
+    )
+
+
 @app.get("/", tags=["estado"])
 def raiz():
     """Nombre del servicio, versión y enlace a la documentación OpenAPI."""
@@ -96,9 +114,18 @@ def raiz():
 
 
 @app.get("/health", tags=["estado"])
-def salud():
-    """Estado del servicio y disponibilidad del modelo."""
-    return {"status": "ok", "model_loaded": estado.esta_cargado()}
+async def salud():
+    """Estado del servicio y disponibilidad del modelo.
+
+    `model_loading` indica una carga en curso, `model_version` la versión que
+    se está sirviendo y `model_error` el último error de carga (se limpia con
+    la siguiente carga exitosa). Con un modelo cargado y `model_error` no
+    nulo, la API sigue sirviendo la versión anterior tras una recarga fallida.
+
+    Es asíncrona a propósito: corre en el bucle de eventos y no en el pool de
+    hilos, así responde aunque ese pool esté ocupado por recargas en curso.
+    """
+    return {"status": "ok", **estado.resumen()}
 
 
 @app.get("/model", response_model=RespuestaModelo, tags=["administracion"])
@@ -128,6 +155,8 @@ def predecir(registro: RegistroNYPD):
         raise HTTPException(status_code=503, detail="No hay modelo cargado.")
     try:
         preds, probas, clases, version = estado.predecir([registro.model_dump()])
+    except RegistrosInvalidos as exc:
+        return _registros_invalidos(exc)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return _respuesta(preds[0], probas[0], clases, version)
@@ -136,6 +165,11 @@ def predecir(registro: RegistroNYPD):
 @app.post("/predict/batch", response_model=RespuestaPredictBatch, tags=["prediccion"])
 def predecir_lote(registros: list[RegistroNYPD]):
     """Predice la categoría legal de un lote de denuncias."""
+    if not registros:
+        raise HTTPException(
+            status_code=422,
+            detail="El lote debe tener al menos un registro.",
+        )
     if len(registros) > 1000:
         raise HTTPException(
             status_code=422,
@@ -147,6 +181,8 @@ def predecir_lote(registros: list[RegistroNYPD]):
         preds, probas, clases, version = estado.predecir(
             [r.model_dump() for r in registros]
         )
+    except RegistrosInvalidos as exc:
+        return _registros_invalidos(exc)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return RespuestaPredictBatch(

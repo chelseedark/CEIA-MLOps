@@ -1,0 +1,7 @@
+# Dependencias para correr las pruebas de tests/. Solo se instalan en la
+# etapa "test" del Dockerfile, no en la imagen que ejecuta la API.
+# Versiones iguales a las que tenía instaladas la imagen anterior.
+-r requirements.txt
+
+pytest==9.2.0
+httpx==0.29.0

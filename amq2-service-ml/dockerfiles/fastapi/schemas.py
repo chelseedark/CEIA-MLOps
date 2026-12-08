@@ -110,6 +110,22 @@ class RespuestaPredictBatch(BaseModel):
     )
 
 
+class ErrorRegistro(BaseModel):
+    """Motivo por el que un registro de la solicitud no puede procesarse."""
+
+    indice: int = Field(
+        ge=0,
+        description="Posición del registro rechazado en la solicitud (desde 0).",
+    )
+    campos: list[str] = Field(
+        description="Campos involucrados: el campo de entrada inválido o, si el "
+        "registro no pasó la limpieza determinística, las variables críticas "
+        "que quedaron sin valor (por ejemplo, DEMORA_REPORTE_DIAS o "
+        "CMPLNT_FR_HOUR)."
+    )
+    motivo: str = Field(description="Explicación legible del rechazo.")
+
+
 class RespuestaModelo(BaseModel):
     """Descripción del modelo que la API tiene cargado."""
 

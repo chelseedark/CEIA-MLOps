@@ -234,8 +234,20 @@ services:
       uvicorn app:app 
       --host 0.0.0.0
       --port 8800
+    # healthy = la API responde Y tiene un modelo cargado para predecir.
+    # /health siempre responde 200 si el servicio está vivo; model_loaded
+    # indica si puede hacer inferencias. En un entorno sin champion el
+    # contenedor queda unhealthy hasta el primer entrenamiento, lo cual no
+    # bloquea nada: ningún servicio depende de la salud de fastapi.
     healthcheck:
-      test: curl --include --request GET http://fastapi:8800/ || exit 1
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, sys, urllib.request;
+          r = json.load(urllib.request.urlopen("http://localhost:8800/health", timeout=5));
+          sys.exit(0 if r.get("model_loaded") else 1)
       interval: 60s
       timeout: 10s
       start_period: 120s

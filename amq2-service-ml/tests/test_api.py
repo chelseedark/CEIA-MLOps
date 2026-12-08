@@ -8,7 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from model_service import normalizar_codigo, preparar, separar_etiquetas
+from model_service import (
+    RegistrosInvalidos,
+    normalizar_codigo,
+    preparar,
+    separar_etiquetas,
+)
 from train_nypd import PREDICTORES, CLASES
 
 
@@ -43,6 +48,7 @@ def sin_modelo():
     """Deja el estado global de la API sin modelo cargado."""
     app_module.estado.modelo = None
     app_module.estado.version = None
+    app_module.estado.error = None
     yield
 
 
@@ -60,7 +66,13 @@ def test_salud_sin_modelo(sin_modelo):
     cliente = TestClient(app_module.app)
     respuesta = cliente.get("/health")
     assert respuesta.status_code == 200
-    assert respuesta.json() == {"status": "ok", "model_loaded": False}
+    assert respuesta.json() == {
+        "status": "ok",
+        "model_loaded": False,
+        "model_loading": False,
+        "model_version": None,
+        "model_error": None,
+    }
 
 
 def test_503_sin_modelo(sin_modelo):
@@ -139,6 +151,122 @@ def test_codigo_numerico_por_api(con_modelo):
     registro = dict(REGISTRO_VALIDO, TRANSIT_DISTRICT=34, HOUSING_PSA="73629")
     respuesta = cliente.post("/predict", json=registro)
     assert respuesta.status_code == 200
+
+
+# --- Regresiones de validación (adaptadas de feature/fastapi) ----------------
+
+def test_batch_vacio_da_422(con_modelo):
+    cliente = TestClient(app_module.app)
+    respuesta = cliente.post("/predict/batch", json=[])
+    assert respuesta.status_code == 422
+    assert "al menos un registro" in respuesta.json()["detail"]
+
+
+def test_batch_vacio_da_422_aun_sin_modelo(sin_modelo):
+    cliente = TestClient(app_module.app)
+    assert cliente.post("/predict/batch", json=[]).status_code == 422
+
+
+def test_lista_vacia_no_es_valida():
+    with pytest.raises(ValueError):
+        preparar([])
+
+
+@pytest.mark.parametrize("valor", ["", "  ", "(null)", None])
+def test_codigos_vacios_o_null_textual_quedan_como_faltantes(valor):
+    assert normalizar_codigo(valor) is None
+
+
+@pytest.mark.parametrize("valor", ["abc", "34a", "inf", float("inf")])
+def test_codigo_no_numerico_se_rechaza(valor):
+    with pytest.raises(ValueError):
+        normalizar_codigo(valor)
+
+
+def test_codigo_numerico_no_numerico_se_rechaza_con_indice_y_campo():
+    with pytest.raises(RegistrosInvalidos) as exc:
+        preparar([dict(REGISTRO_VALIDO, HOUSING_PSA="abc")])
+    errores = exc.value.errores
+    assert [e.indice for e in errores] == [0]
+    assert errores[0].campos == ["HOUSING_PSA"]
+    assert "HOUSING_PSA" in errores[0].motivo
+
+
+def test_codigo_no_numerico_por_api_da_422(con_modelo):
+    cliente = TestClient(app_module.app)
+    registro = dict(REGISTRO_VALIDO, TRANSIT_DISTRICT="abc")
+    respuesta = cliente.post("/predict", json=registro)
+    assert respuesta.status_code == 422
+    cuerpo = respuesta.json()
+    assert isinstance(cuerpo["detail"], str)
+    assert cuerpo["errores"] == [{
+        "indice": 0,
+        "campos": ["TRANSIT_DISTRICT"],
+        "motivo": cuerpo["errores"][0]["motivo"],
+    }]
+
+
+def test_lote_mixto_informa_solo_el_registro_invalido():
+    registros = [
+        REGISTRO_VALIDO,
+        dict(REGISTRO_VALIDO, CMPLNT_FR_TM="24:00:00"),
+        REGISTRO_VALIDO,
+    ]
+    with pytest.raises(RegistrosInvalidos) as exc:
+        preparar(registros)
+    errores = exc.value.errores
+    assert [e.indice for e in errores] == [1]
+    assert errores[0].campos == ["CMPLNT_FR_HOUR"]
+
+
+def test_batch_mixto_por_api_informa_indice_y_campos(con_modelo):
+    cliente = TestClient(app_module.app)
+    registros = [
+        REGISTRO_VALIDO,
+        dict(REGISTRO_VALIDO, TRANSIT_DISTRICT="abc"),
+        REGISTRO_VALIDO,
+        dict(REGISTRO_VALIDO, RPT_DT="02/02/2026"),
+    ]
+    respuesta = cliente.post("/predict/batch", json=registros)
+    assert respuesta.status_code == 422
+    errores = respuesta.json()["errores"]
+    assert [e["indice"] for e in errores] == [1, 3]
+    assert errores[0]["campos"] == ["TRANSIT_DISTRICT"]
+    assert errores[1]["campos"] == [
+        "CMPLNT_FR_MONTH", "CMPLNT_FR_DOW", "DEMORA_REPORTE_DIAS",
+    ]
+
+
+def test_errores_del_mismo_registro_se_agrupan():
+    registro = dict(REGISTRO_VALIDO, HOUSING_PSA="abc", CMPLNT_FR_TM="24:00:00")
+    with pytest.raises(RegistrosInvalidos) as exc:
+        preparar([registro])
+    errores = exc.value.errores
+    assert len(errores) == 1
+    assert errores[0].campos == ["HOUSING_PSA", "CMPLNT_FR_HOUR"]
+
+
+@pytest.mark.parametrize(
+    "cambios, campos",
+    [
+        ({"LATITUDE": 0}, ["LATITUDE", "LONGITUDE"]),
+        ({"CMPLNT_FR_DT": "no-es-fecha"},
+         ["CMPLNT_FR_MONTH", "CMPLNT_FR_DOW", "DEMORA_REPORTE_DIAS"]),
+        ({"CMPLNT_FR_DT": "03/20/2026"},
+         ["CMPLNT_FR_MONTH", "CMPLNT_FR_DOW", "DEMORA_REPORTE_DIAS"]),
+        ({"CMPLNT_FR_TM": "24:00:00"}, ["CMPLNT_FR_HOUR"]),
+        ({"RPT_DT": "no-es-fecha"}, ["DEMORA_REPORTE_DIAS"]),
+    ],
+    ids=["coordenada_cero", "fecha_ilegible", "hecho_posterior_al_reporte",
+         "hora_24", "reporte_ilegible"],
+)
+def test_registro_con_criticas_faltantes_se_rechaza(cambios, campos):
+    with pytest.raises(RegistrosInvalidos) as exc:
+        preparar([dict(REGISTRO_VALIDO, **cambios)])
+    errores = exc.value.errores
+    assert len(errores) == 1
+    assert errores[0].indice == 0
+    assert errores[0].campos == campos
 
 
 def test_separar_etiquetas():

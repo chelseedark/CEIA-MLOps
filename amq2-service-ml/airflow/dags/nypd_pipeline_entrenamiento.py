@@ -50,6 +50,87 @@ def _ejecutar_script(script: str, env: dict[str, str]) -> str:
     return "\n".join(salida)
 
 
+# Espera máxima de POST /model/reload. La API responde recién cuando terminó
+# la carga y, con MLflow caído, cada llamada de su cliente puede tardar unos
+# 36 s (2 reintentos de 10 s más el backoff); si además espera a otra carga en
+# curso, el peor caso ronda los 75 s. 120 s cubre ese caso con margen.
+TIMEOUT_RECARGA = 120
+TIMEOUT_CONSULTA = 30
+
+
+def _pedir_json(req, timeout: float) -> dict:
+    """Hace la petición y devuelve el JSON. Cualquier falla es RuntimeError.
+
+    HTTPError es subclase de URLError, así que se atrapa primero para
+    informar el código y el detalle que devolvió la API.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+
+    destino = req.full_url if hasattr(req, "full_url") else req
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        detalle = exc.read().decode(errors="replace")[:500]
+        raise RuntimeError(f"{destino} respondió HTTP {exc.code}: {detalle}") from exc
+    except (urllib.error.URLError, OSError) as exc:  # conexión, DNS o timeout
+        raise RuntimeError(f"No se pudo contactar {destino}: {exc}") from exc
+    except ValueError as exc:
+        raise RuntimeError(f"{destino} no devolvió un JSON válido: {exc}") from exc
+
+
+def _recargar_y_verificar(url: str, version_esperada: str | None,
+                          timeout: float = TIMEOUT_RECARGA) -> str:
+    """Recarga la API y, si se indica, comprueba que sirva `version_esperada`.
+
+    Lanza RuntimeError si la recarga falla o si la versión informada por
+    /model/reload o por /model no es la esperada.
+    """
+    import urllib.request
+
+    req = urllib.request.Request(f"{url}/model/reload", data=b"", method="POST")
+    recarga = _pedir_json(req, timeout)
+    print("API recargada:", recarga, flush=True)
+    if version_esperada is None:
+        return str(recarga.get("model_version"))
+    modelo = _pedir_json(f"{url}/model", min(timeout, TIMEOUT_CONSULTA))
+    informada = str(recarga.get("model_version"))
+    servida = str(modelo.get("version"))
+    if informada != str(version_esperada) or servida != str(version_esperada):
+        raise RuntimeError(
+            f"La API no quedó sirviendo la versión {version_esperada}: "
+            f"/model/reload informó {informada} y /model informa {servida}."
+        )
+    print(f"La API sirve la versión {servida}, la esperada.", flush=True)
+    return servida
+
+
+def _recargar_api(registro: dict, url: str, timeout: float = TIMEOUT_RECARGA) -> None:
+    """Lógica de la tarea recargar_api.
+
+    Con una versión nueva como champion, la publicación no está completa
+    hasta que la API la sirve: cualquier falla termina la tarea en failed.
+    Con un challenger, la API sigue sirviendo el champion de antes, así que
+    la recarga es solo de cortesía y una falla queda como aviso, igual que
+    antes de este cambio.
+    """
+    if not isinstance(registro, dict) or "version" not in registro or "alias" not in registro:
+        raise RuntimeError(f"Falta la versión y el alias registrados (se recibió {registro!r}).")
+    if registro["alias"] == "champion":
+        _recargar_y_verificar(url, registro["version"], timeout)
+        return
+    try:
+        _recargar_y_verificar(url, None, timeout)
+    except RuntimeError as exc:
+        print(
+            f"Aviso: la versión {registro['version']} quedó como {registro['alias']} "
+            f"y la API sigue con el champion vigente ({exc}).",
+            flush=True,
+        )
+
+
 @dag(
     dag_id="nypd_pipeline_entrenamiento",
     description="Validación, entrenamiento, evaluación, registro y publicación del modelo NYPD",
@@ -189,26 +270,19 @@ def nypd_pipeline_entrenamiento():
         return {"version": versiones[0], "alias": aliases[0]}
 
     @task(
-        doc_md="Recarga la API para que sirva la versión recién publicada. No falla si la API no responde.",
+        retries=1,
+        retry_delay=timedelta(seconds=30),
+        execution_timeout=timedelta(minutes=10),
+        doc_md=(
+            "Recarga la API. Si la versión nueva es champion, falla si la recarga "
+            "no se completa o si la API no queda sirviendo esa versión. Si es "
+            "challenger, la recarga es solo un aviso y no falla."
+        ),
     )
     def recargar_api(registro: dict) -> None:
         """Pide a la API que vuelva a resolver el alias y cargue la versión vigente."""
-        import urllib.error
-        import urllib.request
-
         url = os.environ.get("NYPD_API_URL", "http://fastapi:8800")
-        try:
-            req = urllib.request.Request(
-                f"{url}/model/reload", data=b"", method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                print("API recargada:", resp.read().decode(), flush=True)
-        except (urllib.error.URLError, OSError) as exc:
-            print(
-                f"Aviso: no se pudo recargar la API ({exc}). El modelo ya quedó "
-                "publicado y la API lo tomará en su próximo arranque o recarga.",
-                flush=True,
-            )
+        _recargar_api(registro, url)
 
     config = verificar_precondiciones()
     config_validado = validar_snapshot(config)
