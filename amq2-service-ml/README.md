@@ -1,3 +1,5 @@
+> **Guía del TP integrado (actualización diciembre de 2026):** este archivo conserva las instrucciones originales de la plantilla docente como referencia. Para instalar y ejecutar **el proyecto NYPD integrado**, incluidas las pruebas de FastAPI, Airflow, MLflow, los modelos y el snapshot reproducible, usar el [README principal](../README.md) y la [guía del dataset](../data/README.md). En este proyecto el comando recomendado es `docker compose --profile all up -d --build` desde esta carpeta. Los DAGs vigentes son `nypd_validacion_mlflow` y `nypd_pipeline_entrenamiento`. No se deben ejecutar comandos antiguos de la plantilla como si describieran la integración actual.
+
 # Ejemplo de ambiente productivo
 ### MLOps1 - CEIA - FIUBA
 Estructura de servicios para la implementación del proyecto final de MLOps1 - CEIA - FIUBA
