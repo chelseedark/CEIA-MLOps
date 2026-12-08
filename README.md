@@ -213,6 +213,8 @@ docker build --target test -t backend_fastapi:test dockerfiles/fastapi
 docker run --rm -v ./mlflow_work:/workspace/mlflow_work:ro -v ./tests:/workspace/tests:ro -e PYTHONPATH=/workspace/mlflow_work backend_fastapi:test python -m pytest -q -p no:cacheprovider /workspace/tests
 ```
 
+**Resultado verificado en el entorno local el 08/12/2026:** la batería de FastAPI y disponibilidad finalizó con `51 passed, 21 warnings in 12.31s`. Los 21 avisos **no provocaron fallos ni impidieron superar las pruebas**; incluyen advertencias de deprecación de Starlette/FastAPI sobre `httpx`/`TestClient` y de pandas sobre `Series.dt.dayofweek`. No deben describirse como errores funcionales detectados en esta ejecución, pero tampoco ignorarse indefinidamente: corresponde revisar la compatibilidad y volver a probar al actualizar dependencias. **Este resultado corresponde a las 51 pruebas de FastAPI; las 15 pruebas de Airflow se ejecutan por separado.**
+
 Las pruebas de la tarea `recargar_api` del DAG de entrenamiento simulan la API con un servidor local y corren sobre la imagen de Airflow, también desde `amq2-service-ml/`:
 
 ```bash
