@@ -280,6 +280,8 @@ Este repositorio implementa un **entorno académico local**, no un servicio prep
 
 ## Limitaciones
 
+La integración continua (CI) no se implementó porque no forma parte de los requisitos mínimos de la consigna. Las pruebas se ejecutaron manualmente y finalizaron con **78 casos aprobados** (63 de FastAPI y política de promoción, y 15 de Airflow). Como mejora futura, se podría utilizar GitHub Actions para ejecutarlas automáticamente ante cada cambio.
+
 El modelo aprende asociaciones entre el contexto de una denuncia y la categoría legal registrada. Sus predicciones se equivocan con frecuencia y no reemplazan un análisis jurídico ni una evaluación humana.
 
 Los datos corresponden a un semestre concreto y la validación fue aleatoria, no temporal, por lo que el rendimiento no tiene por qué mantenerse en períodos posteriores. Además, la corrida MLOps no replica exactamente todos los pasos de selección y ajuste final del TP I.
