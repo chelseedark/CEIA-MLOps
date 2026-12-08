@@ -233,6 +233,8 @@ En Windows el comando es `python` en lugar de `python3`. Sin opciones entrena co
 
 **Verificación adicional de la protección del `champion` (08/12/2026):** tras incorporar 12 casos unitarios en `tests/test_champion_policy.py` (candidatos mejores, iguales y peores; bloqueo por datos faltantes y entrenamientos no comparables), se ejecutó la batería de FastAPI y política de promoción: **`63 passed, 21 warnings in 13.23s`**. A continuación, las pruebas de Airflow terminaron con **`Ran 15 tests in 4.616s`** y **`OK`**. El total verificado para esta revisión es **78 de 78 pruebas aprobadas, sin fallos**. Estas comprobaciones son automatizadas (la política de promoción se valida con tests unitarios); **no implican que se haya realizado una nueva promoción real ni un reentrenamiento**. Los 21 avisos de compatibilidad siguen sin bloquear las pruebas.
 
+Como posible evolución del proceso de verificación, se contempla automatizar estas baterías mediante integración continua (CI). En esta versión, los resultados de las **78 pruebas aprobadas** se obtuvieron y comprobaron en el entorno local.
+
 ## Estado del trabajo
 
 ### Verificación final del entorno local — 08/12/2026
@@ -279,8 +281,6 @@ Este repositorio implementa un **entorno académico local**, no un servicio prep
 **Límite de seguridad:** estas medidas reducen riesgos del laboratorio, pero **no hacen seguro el sistema para producción**. Si se modifican puertos o variables, comprobar `docker compose --profile all config --quiet` y ejecutar las pruebas indicadas en este README antes de integrar los cambios.
 
 ## Limitaciones
-
-La integración continua (CI) no se implementó porque no forma parte de los requisitos mínimos de la consigna. Las pruebas se ejecutaron manualmente y finalizaron con **78 casos aprobados** (63 de FastAPI y política de promoción, y 15 de Airflow). Como mejora futura, se podría utilizar GitHub Actions para ejecutarlas automáticamente ante cada cambio.
 
 El modelo aprende asociaciones entre el contexto de una denuncia y la categoría legal registrada. Sus predicciones se equivocan con frecuencia y no reemplazan un análisis jurídico ni una evaluación humana.
 
