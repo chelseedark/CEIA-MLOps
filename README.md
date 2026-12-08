@@ -233,7 +233,7 @@ En Windows el comando es `python` en lugar de `python3`. Sin opciones entrena co
 
 **Verificación adicional de la protección del `champion` (08/12/2026):** tras incorporar 12 casos unitarios en `tests/test_champion_policy.py` (candidatos mejores, iguales y peores; bloqueo por datos faltantes y entrenamientos no comparables), se ejecutó la batería de FastAPI y política de promoción: **`63 passed, 21 warnings in 13.23s`**. A continuación, las pruebas de Airflow terminaron con **`Ran 15 tests in 4.616s`** y **`OK`**. El total verificado para esta revisión es **78 de 78 pruebas aprobadas, sin fallos**. Estas comprobaciones son automatizadas (la política de promoción se valida con tests unitarios); **no implican que se haya realizado una nueva promoción real ni un reentrenamiento**. Los 21 avisos de compatibilidad siguen sin bloquear las pruebas.
 
-Como posible evolución del proceso de verificación, se contempla automatizar estas baterías mediante integración continua (CI). En esta versión, los resultados de las **78 pruebas aprobadas** se obtuvieron y comprobaron en el entorno local.
+Como posible mejora futura, se contempla incorporar integración continua (CI) para automatizar la ejecución de las pruebas. En la versión actual, se ejecutaron y aprobaron **78 pruebas automatizadas** en el entorno local.
 
 ## Estado del trabajo
 
