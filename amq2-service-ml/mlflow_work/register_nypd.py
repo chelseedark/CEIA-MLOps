@@ -12,6 +12,7 @@ from mlflow.tracking import MlflowClient
 from mlflow.exceptions import MlflowException
 
 from train_nypd import EXPERIMENTO, TRACKING_URI
+from champion_policy import evaluar_promocion
 
 RUN_ENTRENAMIENTO = os.getenv("NYPD_TRAIN_RUN_ID", "").strip()
 RUN_EVALUACION = os.getenv("NYPD_EVAL_RUN_ID", "").strip()
@@ -100,16 +101,37 @@ def main():
             f"Primera versión publicada. Run de entrenamiento {RUN_ENTRENAMIENTO}."
         )
     elif PROMOVER:
-        cv_anterior = float((champion_actual.tags or {}).get("cv_f1_macro", "0") or 0)
-        print(
-            f"Comparación CV: nueva {cv_f1:.6f} vs champion {cv_anterior:.6f}",
-            flush=True,
-        )
-        client.set_registered_model_alias(NOMBRE_MODELO, ALIAS_CHAMPION, n_version)
-        alias = ALIAS_CHAMPION
-        descripcion = (
-            f"Promovida a champion. Run de entrenamiento {RUN_ENTRENAMIENTO}."
-        )
+        # El champion puede haberse registrado manualmente sin tags de métricas.
+        # Se consulta el run de origen, fuente autoritativa para CV y procedencia.
+        if not champion_actual.run_id:
+            permitido, motivo = False, "Champion sin run de origen"
+        else:
+            run_vigente = mlflow.get_run(champion_actual.run_id)
+            run_nuevo = mlflow.get_run(RUN_ENTRENAMIENTO)
+            permitido, motivo = evaluar_promocion(
+                cv_f1,
+                run_vigente.data.metrics.get("cv_f1_macro"),
+                run_nuevo.data.params,
+                run_vigente.data.params,
+                run_nuevo.data.tags.get("dataset_sha256") or SHA,
+                run_vigente.data.tags.get("dataset_sha256") or
+                (champion_actual.tags or {}).get("dataset_sha256"),
+            )
+        print("Política de promoción:", motivo, flush=True)
+        if permitido:
+            client.set_registered_model_alias(NOMBRE_MODELO, ALIAS_CHAMPION, n_version)
+            alias = ALIAS_CHAMPION
+            descripcion = (
+                f"Promovida tras comparación de CV con champion. "
+                f"Run de entrenamiento {RUN_ENTRENAMIENTO}. {motivo}."
+            )
+        else:
+            client.set_registered_model_alias(NOMBRE_MODELO, ALIAS_CHALLENGER, n_version)
+            alias = ALIAS_CHALLENGER
+            descripcion = (
+                f"Promoción solicitada pero bloqueada: {motivo}. "
+                f"Se conserva champion. Run {RUN_ENTRENAMIENTO}."
+            )
     else:
         client.set_registered_model_alias(NOMBRE_MODELO, ALIAS_CHALLENGER, n_version)
         alias = ALIAS_CHALLENGER
