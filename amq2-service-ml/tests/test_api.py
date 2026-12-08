@@ -48,6 +48,7 @@ def sin_modelo():
     """Deja el estado global de la API sin modelo cargado."""
     app_module.estado.modelo = None
     app_module.estado.version = None
+    app_module.estado.error = None
     yield
 
 
@@ -65,7 +66,13 @@ def test_salud_sin_modelo(sin_modelo):
     cliente = TestClient(app_module.app)
     respuesta = cliente.get("/health")
     assert respuesta.status_code == 200
-    assert respuesta.json() == {"status": "ok", "model_loaded": False}
+    assert respuesta.json() == {
+        "status": "ok",
+        "model_loaded": False,
+        "model_loading": False,
+        "model_version": None,
+        "model_error": None,
+    }
 
 
 def test_503_sin_modelo(sin_modelo):

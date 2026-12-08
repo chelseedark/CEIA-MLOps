@@ -1,8 +1,9 @@
 """API REST que sirve el modelo NYPD de clasificación de denuncias.
 
-La aplicación intenta cargar el modelo registrado en MLflow al arrancar. Si el
-modelo todavía no existe, la API levanta igual y responde 503 en los puntos de
-predicción hasta que se recargue con el endpoint de administración.
+Al arrancar, la aplicación carga en segundo plano el modelo registrado en
+MLflow, sin demorar el inicio. Mientras no haya modelo responde 503 en los
+puntos de predicción; si la carga falla, se reintenta sola cada cierto tiempo
+hasta lograrlo, y también puede forzarse con el endpoint de recarga.
 """
 from contextlib import asynccontextmanager
 import logging
@@ -58,13 +59,14 @@ ETIQUETAS = [
 
 @asynccontextmanager
 async def lifespan(_app):
-    """Carga el modelo al arrancar y tolera que todavía no exista."""
-    try:
-        version = estado.cargar()
-        logger.info("Modelo %s@%s versión %s cargado.", NOMBRE, ALIAS, version)
-    except Exception as exc:
-        logger.warning("La API arrancó sin modelo: %s", exc)
+    """Inicia la carga del modelo en segundo plano y no espera a que termine.
+
+    La API empieza a responder enseguida; mientras no haya modelo, los puntos
+    de predicción devuelven 503 y la carga se reintenta sola si MLflow falla.
+    """
+    estado.iniciar_carga_en_segundo_plano()
     yield
+    estado.detener()
 
 
 app = FastAPI(
@@ -112,9 +114,18 @@ def raiz():
 
 
 @app.get("/health", tags=["estado"])
-def salud():
-    """Estado del servicio y disponibilidad del modelo."""
-    return {"status": "ok", "model_loaded": estado.esta_cargado()}
+async def salud():
+    """Estado del servicio y disponibilidad del modelo.
+
+    `model_loading` indica una carga en curso, `model_version` la versión que
+    se está sirviendo y `model_error` el último error de carga (se limpia con
+    la siguiente carga exitosa). Con un modelo cargado y `model_error` no
+    nulo, la API sigue sirviendo la versión anterior tras una recarga fallida.
+
+    Es asíncrona a propósito: corre en el bucle de eventos y no en el pool de
+    hilos, así responde aunque ese pool esté ocupado por recargas en curso.
+    """
+    return {"status": "ok", **estado.resumen()}
 
 
 @app.get("/model", response_model=RespuestaModelo, tags=["administracion"])
