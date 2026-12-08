@@ -165,7 +165,7 @@ docker compose exec airflow-scheduler airflow dags trigger nypd_pipeline_entrena
   --conf '{"confirmar_entrenamiento": true, "sample_size": 25000, "n_iter": 4, "cv_folds": 3, "promover": true}'
 ```
 
-Los valores por defecto del DAG ya reproducen la corrida de referencia (25000 registros, cuatro configuraciones y tres folds). El parámetro `promover` decide si la versión nueva reemplaza al champion; si se omite, la versión queda como challenger. Al terminar, en MLflow se ve el run de búsqueda con sus runs hijos, el run de evaluación y la versión registrada con su alias.
+Los valores por defecto del DAG ya reproducen la corrida de referencia (25000 registros, cuatro configuraciones y tres folds). El parámetro `promover` decide si la versión nueva reemplaza al champion; si se omite, la versión queda como challenger. **La promoción es explícita, no automática por mejora de métricas**: con `promover=true`, el script informa el F1 macro de validación cruzada de ambas versiones, pero **no bloquea** la promoción cuando el valor nuevo es inferior. Antes de promover, corresponde revisar la comparabilidad de la validación, el rendimiento y la conveniencia de reemplazar la versión vigente. Al terminar, en MLflow se ve el run de búsqueda con sus runs hijos, el run de evaluación y la versión registrada con su alias.
 
 Para apagar los servicios sin perder datos se usa `docker compose --profile all down`. Agregar `-v` borra los volúmenes y con ellos los experimentos y el modelo.
 
@@ -200,16 +200,20 @@ También se puede probar cada endpoint desde http://localhost:8800/docs: se abre
 
 Los puntos `GET /health` y `GET /model` informan si hay modelo cargado, su versión, sus métricas y los runs de los que salió. `POST /predict/batch` acepta hasta 1000 registros por petición. Si algún campo obligatorio queda inválido tras la limpieza, la API responde 422 indicando cuál es. `HOUSING_PSA` y `TRANSIT_DISTRICT` se pueden mandar como número o como texto; la API los lleva al formato que vio el modelo durante el entrenamiento. La documentación interactiva está en http://localhost:8800/docs.
 
-`POST /model/reload` hace que la API vuelva a cargar la versión publicada como champion. Lo llama el DAG de entrenamiento al terminar. No pide autenticación, algo aceptable en este entorno local pero que habría que resolver antes de exponer la API en otro lado.
+`POST /model/reload` hace que la API vuelva a cargar la versión publicada como champion. Lo llama el DAG de entrenamiento al terminar. No pide autenticación: esta configuración es **exclusivamente para uso local de desarrollo**. No se deben exponer estos servicios, los puertos publicados ni las credenciales de ejemplo en redes externas sin incorporar autenticación, secretos propios y restricciones de acceso. Para limitar conexiones externas en el host de desarrollo se pueden configurar los puertos publicados de Docker exclusivamente sobre `127.0.0.1`.
+
+**Recuperación ante una promoción incompleta:** el registro del nuevo alias en MLflow ocurre antes de que Airflow solicite la recarga de FastAPI. Si esta última falla, el DAG informa `failed`, pero el alias `champion` podría apuntar ya a la versión nueva mientras la API mantiene en memoria la anterior. En tal caso se debe revisar tanto el alias en Model Registry como la versión que informa `GET /model`; una vez restablecida la conectividad, se puede repetir únicamente la recarga o, si corresponde, restaurar manualmente el alias anterior y volver a recargar. No debe suponerse que una tarea fallida revierte automáticamente el alias.
 
 ## Pruebas
 
-Las pruebas unitarias de la API usan un modelo falso, así que no dependen de que haya un modelo publicado ni del entorno levantado. La imagen de la API no incluye pytest; las pruebas corren sobre la etapa `test` del mismo Dockerfile, que agrega solo las dependencias de `requirements-dev.txt`. Desde `amq2-service-ml/`:
+Las pruebas unitarias de FastAPI usan modelos o cargadores simulados para verificar los endpoints, la preparación de datos y el comportamiento ante fallas sin requerir un modelo publicado ni todo el entorno levantado. Algunas pruebas específicas de disponibilidad comprueban también los tiempos de respuesta del cliente de MLflow frente a un puerto cerrado. La imagen de la API no incluye pytest; las pruebas corren sobre la etapa `test` del mismo Dockerfile, que agrega solo las dependencias de `requirements-dev.txt`. Desde `amq2-service-ml/`:
 
 ```bash
 docker build --target test -t backend_fastapi:test dockerfiles/fastapi
 docker run --rm -v ./mlflow_work:/workspace/mlflow_work:ro -v ./tests:/workspace/tests:ro -e PYTHONPATH=/workspace/mlflow_work backend_fastapi:test python -m pytest -q -p no:cacheprovider /workspace/tests
 ```
+
+**Resultado verificado en el entorno local el 08/12/2026:** la batería de FastAPI y disponibilidad finalizó con `51 passed, 21 warnings in 12.31s`. Los 21 avisos **no provocaron fallos ni impidieron superar las pruebas**; incluyen advertencias de deprecación de Starlette/FastAPI sobre `httpx`/`TestClient` y de pandas sobre `Series.dt.dayofweek`. No deben describirse como errores funcionales detectados en esta ejecución, pero tampoco ignorarse indefinidamente: corresponde revisar la compatibilidad y volver a probar al actualizar dependencias. **Las 15 pruebas de Airflow también se ejecutaron correctamente el 08/12/2026:** `Ran 15 tests in 4.787s` y `OK`. En total, se verificaron **66 de 66 pruebas aprobadas** en el entorno local, además de `docker compose --profile all config --quiet` sin errores. Estas comprobaciones cubren las pruebas automatizadas y la validez de la configuración Compose, pero no implican una nueva ejecución integral de entrenamiento e inferencia tras los cambios de documentación y puertos.
 
 Las pruebas de la tarea `recargar_api` del DAG de entrenamiento simulan la API con un servidor local y corren sobre la imagen de Airflow, también desde `amq2-service-ml/`:
 
@@ -233,7 +237,26 @@ Al 05/12/2026 el recorrido completo está verificado. El stack levanta con un ú
 
 El DAG `nypd_validacion_mlflow` cumple el requisito mínimo de Airflow. Se ejecutó el 05/12/2026 y comprobó la integridad del snapshot y la existencia del modelo publicado.
 
-Las 17 pruebas unitarias de la API pasan. En la prueba completa, las predicciones y probabilidades de la API coincidieron en las 200 filas de test con las del modelo aplicado a esas mismas filas preparadas como en el entrenamiento, lo que muestra que la API prepara los datos igual que el pipeline.
+El repositorio contiene **66 casos de prueba definidos**: 38 casos de FastAPI, validaciones y preparación de entradas (`tests/test_api.py`, contando las parametrizaciones), 13 pruebas de disponibilidad, concurrencia y recuperación (`tests/test_disponibilidad.py`), y 15 pruebas de recarga y comportamiento del DAG (`airflow/tests/test_recargar_api.py`). **Este recuento describe los casos presentes en el código, no acredita por sí solo que hayan pasado en la última revisión**: se debe conservar la salida de pytest y unittest de la versión entregada. En la prueba integral documentada el 05/12/2026, las predicciones y probabilidades de la API coincidieron en 200 filas de test con las del modelo aplicado a esas mismas filas preparadas como en el entrenamiento.
+
+## Seguridad del entorno de demostración
+
+Este repositorio implementa un **entorno académico local**, no un servicio preparado para Internet ni para producción. Se conserva el [README original de la plantilla de la cátedra](amq2-service-ml/README.md), identificado como documentación docente; las siguientes advertencias describen la **implementación integrada del equipo** y no modifican las instrucciones del docente.
+
+### Riesgos y medidas concretas
+
+- **Acceso de red:** en esta revisión, los seis puertos del host (PostgreSQL, MinIO, consola de MinIO, MLflow, FastAPI y Airflow) se vinculan a `127.0.0.1`. Los contenedores se siguen comunicando entre sí mediante las redes de Docker. Esto reduce el acceso directo desde otros equipos, pero no equivale a autenticación ni protege frente a procesos del mismo host. No habilitar acceso remoto ni publicar los puertos en Internet.
+- **Credenciales de ejemplo:** el archivo `amq2-service-ml/.env` y algunos valores de reserva de Docker Compose contienen usuarios, contraseñas y claves de laboratorio. **Son públicos, no secretos.** No reutilizarlos en ningún sistema real; antes de usar otro entorno, generar claves nuevas y suministrarlas mediante una configuración local excluida de Git o un gestor de secretos. Evitar contraseñas y tokens en notebooks, logs y capturas.
+- **Airflow:** las credenciales de ejemplo permiten acceder a una interfaz capaz de lanzar tareas y entrenamientos. Restringir su acceso al equipo de demostración. Los DAGs exigen confirmación explícita para iniciar entrenamientos, pero esto no reemplaza los permisos de usuarios ni el aislamiento del entorno.
+- **MLflow y MinIO:** se desactiva el middleware de seguridad de MLflow con `MLFLOW_SERVER_DISABLE_SECURITY_MIDDLEWARE=true`; el almacén de artefactos y el Model Registry no tienen protección adecuada para usuarios no confiables. Restringir el acceso y evitar que terceros modifiquen modelos, artefactos o alias.
+- **FastAPI:** `POST /model/reload` no exige autenticación. Los endpoints de predicción y consulta de modelos tampoco implementan control de acceso. En una red compartida serían necesarios autenticación, autorización, TLS/HTTPS, restricciones de acceso al endpoint administrativo y límites de peticiones. La limitación de los lotes a 1000 registros no es una protección general contra abuso.
+- **Deserialización de modelos:** el pipeline se almacena con `cloudpickle`, cuyo contenido podría ejecutar código durante la carga si el artefacto no fuera confiable. Solo cargar modelos generados por el equipo y conservar bajo control los permisos de almacenamiento y promoción del alias `champion`. Ejecutar FastAPI con un usuario sin privilegios reduce el riesgo, pero no lo elimina.
+- **Datos y trazabilidad:** el dataset ZIP no se incluye en Git; se descarga según [data/README.md](data/README.md) y se verifica la huella SHA-256 del CSV interior. No reemplazar el snapshot congelado por la descarga dinámica actual ni subir datos personales al repositorio. Las métricas documentadas dependen de esa copia y de las versiones del entorno.
+- **Integridad y persistencia:** PostgreSQL y MinIO almacenan ejecuciones, modelos y artefactos. `docker compose down -v` elimina volúmenes y puede destruir la evidencia de la entrega. Conservar una copia si se necesita reproducir o auditar los resultados.
+- **Dependencias y actualizaciones:** algunas imágenes y dependencias pueden cambiar con futuras reconstrucciones. Documentar las versiones utilizadas, revisar vulnerabilidades y repetir las pruebas luego de actualizar imágenes o paquetes.
+- **Promoción y recarga:** `promover=true` es una decisión manual que puede mover el alias `champion` aun con menor F1 macro de validación cruzada. El cambio de alias y la recarga de la API no son atómicos; si falla la recarga, comparar el alias de MLflow con `GET /model`, conservar la versión anterior y corregir o revertir la publicación según corresponda. El conjunto de test se reserva para evaluación, no para escoger repetidamente el mejor modelo.
+
+**Límite de seguridad:** estas medidas reducen riesgos del laboratorio, pero **no hacen seguro el sistema para producción**. Si se modifican puertos o variables, comprobar `docker compose --profile all config --quiet` y ejecutar las pruebas indicadas en este README antes de integrar los cambios.
 
 ## Limitaciones
 

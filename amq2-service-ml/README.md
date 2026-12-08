@@ -1,3 +1,15 @@
+# Plantilla de la cátedra — documentación original conservada
+
+> **Origen y alcance.** El texto que comienza en «Ejemplo de ambiente productivo» corresponde a la plantilla de trabajo proporcionada por la cátedra. **Se conserva como referencia académica, sin sustituir ni reescribir las instrucciones del docente.** Describe el entorno de partida, no necesariamente el estado final de la integración desarrollada por el equipo.
+>
+> **Dónde se documenta nuestra implementación.** La fuente actualizada y prioritaria para instalar, ejecutar, probar y entregar el proyecto de clasificación NYPD es el [README principal del TP](../README.md). La procedencia y comprobación del archivo de datos se explican en la [guía del snapshot](../data/README.md). Los DAGs utilizados en la versión integrada son `nypd_validacion_mlflow` y `nypd_pipeline_entrenamiento`.
+>
+> **Observación de seguridad y alcance del ejemplo docente.** Las credenciales predeterminadas, los servicios y las instrucciones de la plantilla se emplean únicamente en un **laboratorio local y controlado**. No representan una configuración segura para producción ni para una red compartida. La integración actual publica los puertos del host solo en `127.0.0.1`, mantiene endpoints administrativos sin autenticación adicional (como `POST /model/reload`) y desactiva expresamente el middleware de seguridad de MLflow, por lo que **no debe exponerse a Internet ni utilizar datos o secretos reales**. Para riesgos y controles concretos, consultar la sección «Seguridad del entorno de demostración» del README principal.
+>
+> **Orden de lectura.** Primero leer el README principal y, después, esta plantilla para comprender el material de base. Si alguna indicación del texto original difiere de la configuración final, **prevalece la documentación del TP integrado**.
+
+---
+
 # Ejemplo de ambiente productivo
 ### MLOps1 - CEIA - FIUBA
 Estructura de servicios para la implementación del proyecto final de MLOps1 - CEIA - FIUBA
