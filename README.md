@@ -211,6 +211,12 @@ docker build --target test -t backend_fastapi:test dockerfiles/fastapi
 docker run --rm -v ./mlflow_work:/workspace/mlflow_work:ro -v ./tests:/workspace/tests:ro -e PYTHONPATH=/workspace/mlflow_work backend_fastapi:test python -m pytest -q -p no:cacheprovider /workspace/tests
 ```
 
+Las pruebas de la tarea `recargar_api` del DAG de entrenamiento simulan la API con un servidor local y corren sobre la imagen de Airflow, también desde `amq2-service-ml/`:
+
+```bash
+docker run --rm --entrypoint python -v ./airflow/dags:/opt/airflow/dags:ro -v ./airflow/tests:/opt/airflow/tests:ro -e PYTHONPATH=/opt/airflow/dags extending_airflow -m unittest discover -s /opt/airflow/tests -v
+```
+
 `GET /health` responde 200 mientras el servicio esté vivo; `model_loaded` indica si además puede hacer inferencias, y `model_loading` y `model_error` informan una carga en curso o el último error. El healthcheck de Docker usa `model_loaded`.
 
 La prueba completa `scripts/prueba_e2e.py` dispara los dos DAGs, sigue cada corrida hasta que termina, consulta la API y envía a `/predict/batch` 200 filas del conjunto de test con sus campos crudos para comparar la respuesta con la del modelo. Usa solo la librería estándar de Python y se corre desde `amq2-service-ml/`:
