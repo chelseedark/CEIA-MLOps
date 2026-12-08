@@ -135,7 +135,7 @@ Para revisar el trabajo desde cero alcanza con seguir estos pasos en orden. Cada
 
 1. Clonar el repositorio: `git clone https://github.com/chelseedark/CEIA-MLOps.git`.
 2. Descargar `NYPD_Complaint_Data_Current_2026_Q2.zip` desde el enlace de [data/README.md](data/README.md) y copiarlo, sin descomprimir, en `amq2-service-ml/datasets/`.
-3. Levantar el entorno como se indica en "Puesta en marcha" y esperar a que `docker compose ps` muestre todos los servicios como healthy. La primera vez se construyen las imágenes y eso lleva varios minutos.
+3. Levantar el entorno como se indica en "Puesta en marcha" y esperar a que `docker compose ps` muestre todos los servicios como healthy, salvo `fastapi`: su healthcheck exige un modelo cargado, así que en un entorno nuevo queda unhealthy hasta el primer entrenamiento. Eso no impide entrenar, porque ningún servicio depende de él. La primera vez se construyen las imágenes y eso lleva varios minutos.
 4. Ejecutar en Airflow el DAG `nypd_pipeline_entrenamiento`. En un entorno nuevo la API arranca sin modelo y responde 503 hasta que este DAG publica la primera versión. Con la configuración por defecto la corrida tarda unos pocos minutos.
 5. Revisar los resultados en MLflow, probar la API y correr las pruebas, según las secciones "Revisión en MLflow", "Uso de la API" y "Pruebas".
 
@@ -204,11 +204,14 @@ Los puntos `GET /health` y `GET /model` informan si hay modelo cargado, su versi
 
 ## Pruebas
 
-Las pruebas unitarias de la API usan un modelo falso, así que no dependen de que haya un modelo publicado. Se corren desde `amq2-service-ml/` con el entorno levantado:
+Las pruebas unitarias de la API usan un modelo falso, así que no dependen de que haya un modelo publicado ni del entorno levantado. La imagen de la API no incluye pytest; las pruebas corren sobre la etapa `test` del mismo Dockerfile, que agrega solo las dependencias de `requirements-dev.txt`. Desde `amq2-service-ml/`:
 
 ```bash
-docker compose exec -T fastapi python -m pytest -q /workspace/tests
+docker build --target test -t backend_fastapi:test dockerfiles/fastapi
+docker run --rm -v ./mlflow_work:/workspace/mlflow_work:ro -v ./tests:/workspace/tests:ro -e PYTHONPATH=/workspace/mlflow_work backend_fastapi:test python -m pytest -q -p no:cacheprovider /workspace/tests
 ```
+
+`GET /health` responde 200 mientras el servicio esté vivo; `model_loaded` indica si además puede hacer inferencias, y `model_loading` y `model_error` informan una carga en curso o el último error. El healthcheck de Docker usa `model_loaded`.
 
 La prueba completa `scripts/prueba_e2e.py` dispara los dos DAGs, sigue cada corrida hasta que termina, consulta la API y envía a `/predict/batch` 200 filas del conjunto de test con sus campos crudos para comparar la respuesta con la del modelo. Usa solo la librería estándar de Python y se corre desde `amq2-service-ml/`:
 
