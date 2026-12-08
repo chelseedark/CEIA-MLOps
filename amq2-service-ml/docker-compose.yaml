@@ -73,6 +73,9 @@ x-airflow-common: &airflow-common
     redis:
       condition: service_healthy
 
+# En el entorno local se publican los puertos solo en loopback (127.0.0.1).
+# Las comunicaciones entre contenedores usan las redes frontend/backend y
+# no necesitan exposición desde la red externa del host.
 services:
   postgres:
     restart: always
@@ -84,7 +87,7 @@ services:
       - mlflow
       - all
     ports:
-      - "${PG_PORT:-5432}:5432"
+      - "127.0.0.1:${PG_PORT:-5432}:5432"
     networks:
       - backend
     environment:
@@ -125,8 +128,8 @@ services:
       - airflow
       - all
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_PORT_UI:-9001}:9001"
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_PORT_UI:-9001}:9001"
     networks:
       - frontend
       - backend
@@ -174,7 +177,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${MLFLOW_PORT:-5000}:5000"
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
     networks:
       - frontend
       - backend
@@ -214,7 +217,7 @@ services:
       airflow-apiserver:
         condition: service_healthy
     ports:
-      - "${FASTAPI_PORT:-8800}:8800"
+      - "127.0.0.1:${FASTAPI_PORT:-8800}:8800"
     networks:
       - frontend
       - backend
@@ -258,7 +261,7 @@ services:
     container_name: airflow-apiserver
     command: api-server --workers 1
     ports:
-      - "${AIRFLOW_PORT:-8080}:8080"
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
       interval: 60s
